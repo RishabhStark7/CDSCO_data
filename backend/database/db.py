@@ -631,8 +631,10 @@ class DatabaseManager:
             "github_repo": DEFAULT_GITHUB_REPO,
             "auto_update_on_startup": "true",
             "auto_scrape_on_startup": "true",
-            "scrape_max_new_docs_per_run": "25",
-            "request_delay_seconds": "1.2",
+            "initial_backfill_completed": "false",
+            "scrape_max_new_docs_per_run": "0",
+            "download_concurrency": "4",
+            "request_delay_seconds": "0.6",
             "default_sort_order": "newest",
         }
         for k, v in defaults.items():

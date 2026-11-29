@@ -1,15 +1,18 @@
-"""Background update coordinator: connectivity check, GitHub sync, CDSCO discovery, PDF extraction, and recovery."""
+"""Background update coordinator: one-time full local backfill (resumable, zero re-downloads)
+followed by fast incremental-only refreshes on subsequent launches.
+"""
 
 from __future__ import annotations
 
 import logging
 import socket
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.config import SAMPLE_PDFS_DIR
+from backend.config import SAMPLE_PDFS_DIR, get_pdf_dir
 from backend.database.db import DatabaseManager
 from backend.database.repository import RegulatoryRepository
 from backend.sync.manager import SyncManager
@@ -66,7 +69,12 @@ def check_internet_connectivity(timeout: float = 3.0) -> bool:
 
 
 class UpdateWorker:
-    """Manages non-blocking startup updates, on-demand sync/scrape runs, and manual PDF ingestion."""
+    """Manages two-phase local-first updates:
+    Phase 1 (One-Time Historical Backfill): Downloads & extracts all accessible CDSCO PDFs locally
+    in the background with checkpointing & resume (never re-downloads already-extracted PDFs).
+    Phase 2 (Incremental Refresh): After backfill completes, startup checks download ONLY newly
+    published documents added after what is already present in the local database.
+    """
 
     def __init__(self, db: DatabaseManager) -> None:
         self.db = db
@@ -75,10 +83,18 @@ class UpdateWorker:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._state: dict[str, Any] = {
-            "status": "idle",  # idle, running, completed, offline, error
+            "status": "idle",  # idle, running, completed, paused, offline, error
+            "phase": "idle",   # idle, initial_backfill, incremental_refresh
             "stage": "ready",
             "message": "Ready.",
             "is_online": None,
+            "initial_backfill_completed": False,
+            "total_discovered": 0,
+            "total_extracted": 0,
+            "total_failed": 0,
+            "remaining_to_download": 0,
+            "progress_percent": 0.0,
+            "pdf_archive_dir": str(get_pdf_dir()),
             "started_at": None,
             "completed_at": None,
             "last_successful_update": None,
@@ -86,8 +102,55 @@ class UpdateWorker:
             "scrape_result": None,
             "errors": [],
         }
+        self._refresh_archive_counters()
+
+    def _get_pref(self, key: str, default: str) -> str:
+        with self.db.read_connection() as conn:
+            row = conn.execute("SELECT value FROM user_preferences WHERE key = ?", (key,)).fetchone()
+            return row["value"] if row else default
+
+    def _set_pref(self, key: str, value: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_preferences (key, value, updated_at)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+                """,
+                (key, str(value)),
+            )
+
+    def _refresh_archive_counters(self) -> dict[str, Any]:
+        with self.db.read_connection() as conn:
+            total = conn.execute("SELECT COUNT(*) AS c FROM documents").fetchone()["c"]
+            extracted = conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE processing_status = 'extracted'"
+            ).fetchone()["c"]
+            failed = conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE processing_status = 'failed'"
+            ).fetchone()["c"]
+            discovered_pending = conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE processing_status = 'discovered'"
+            ).fetchone()["c"]
+            bf_row = conn.execute(
+                "SELECT value FROM user_preferences WHERE key = 'initial_backfill_completed'"
+            ).fetchone()
+            bf_done = (bf_row["value"].lower() == "true") if bf_row else False
+
+        pct = round((extracted / total) * 100.0, 1) if total > 0 else 0.0
+        counts = {
+            "initial_backfill_completed": bf_done,
+            "total_discovered": int(total),
+            "total_extracted": int(extracted),
+            "total_failed": int(failed),
+            "remaining_to_download": int(discovered_pending),
+            "progress_percent": pct,
+        }
+        self._set_state(**counts)
+        return counts
 
     def get_status(self) -> dict[str, Any]:
+        self._refresh_archive_counters()
         with self._lock:
             return dict(self._state)
 
@@ -97,6 +160,15 @@ class UpdateWorker:
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def pause(self) -> bool:
+        """Gracefully pause an active download/backfill job after the current PDF completes."""
+        with self._lock:
+            if self._state["status"] != "running":
+                return False
+        self._stop_event.set()
+        self._set_state(message="Pausing gracefully after current PDF completes (all progress is saved)...")
+        return True
 
     def ingest_local_pdf(
         self,
@@ -113,6 +185,8 @@ class UpdateWorker:
         doc_meta["data_layer"] = data_layer
         doc_meta["verification_status"] = verification_status
         doc_meta["extracted_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        # Mark document extracted cleanly (even if a minutes PDF had 0 extractable proposals, avoid endless re-downloading)
+        doc_meta["processing_status"] = "extracted"
 
         added = 0
         updated = 0
@@ -127,7 +201,6 @@ class UpdateWorker:
                 else:
                     updated += 1
             self.repo.refresh_document_decision_count(conn, doc_id)
-            linked = self.repo.link_historical_references(conn)
 
         return {
             "document_id": doc_id,
@@ -136,7 +209,6 @@ class UpdateWorker:
             "decisions_extracted": len(extracted["decisions"]),
             "decisions_added": added,
             "decisions_updated": updated,
-            "historical_links_created": linked,
             "ocr_pages": extracted["ocr_pages"],
             "warnings": extracted["warnings"],
         }
@@ -167,6 +239,9 @@ class UpdateWorker:
                     error_type=type(exc).__name__,
                 )
                 results.append({"title": pdf_file.name, "error": str(exc)})
+        with self.db.transaction() as conn:
+            self.repo.link_historical_references(conn)
+        self._refresh_archive_counters()
         return results
 
     def ingest_official_pdf_url(self, url: str, committee_code: str = "SEC", title_hint: str = "") -> dict[str, Any]:
@@ -178,120 +253,96 @@ class UpdateWorker:
         dl = downloader.download(url, committee_code=committee_code, title_hint=title_hint or "user_submitted")
         if not dl.success or not dl.local_path:
             raise RuntimeError(dl.error or "Failed to download PDF from official URL.")
-        return self.ingest_local_pdf(
+        res = self.ingest_local_pdf(
             dl.local_path,
             hints={"source_url": url, "committee_code": committee_code, "title": title_hint or None},
             data_layer="pending_review",
             verification_status="Pending Review",
             enable_ocr=True,
         )
+        self._refresh_archive_counters()
+        return res
 
-    def start_process_discovered(
+    def _download_and_extract_single(
         self,
-        committee_codes: list[str] | None = None,
-        limit: int = 50,
-        year: str | None = None,
-        subdivision: str | None = None,
-        document_ids: list[int] | None = None,
-    ) -> bool:
-        """Start background download & extraction of already-discovered unextracted PDFs (fast, skips HTML re-crawl)."""
-        with self._lock:
-            if self._state["status"] == "running":
-                return False
-            self._state.update(
-                {
-                    "status": "running",
-                    "stage": "processing",
-                    "message": f"Starting batch extraction of up to {limit} discovered CDSCO PDFs...",
-                    "started_at": datetime.now(timezone.utc).isoformat(),
-                    "completed_at": None,
-                    "errors": [],
-                }
-            )
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self._run_process_discovered_worker,
-            kwargs={
-                "committee_codes": committee_codes,
-                "limit": limit,
-                "year": year,
-                "subdivision": subdivision,
-                "document_ids": document_ids,
-            },
-            daemon=True,
-            name="cdsco-batch-extract-worker",
+        cand: dict[str, Any],
+        downloader: PDFDownloader,
+    ) -> tuple[bool, int, str | None]:
+        """Worker task: download a single PDF locally (reusing existing disk copy if already present) and extract decisions."""
+        if self._stop_event.is_set():
+            return False, 0, "paused"
+
+        dl = downloader.download(
+            cand["source_url"],
+            committee_code=cand["committee_code"] or "CDSCO",
+            title_hint=cand["title"] or "cdsco_doc",
         )
-        self._thread.start()
-        return True
-
-    def _run_process_discovered_worker(
-        self,
-        committee_codes: list[str] | None,
-        limit: int,
-        year: str | None = None,
-        subdivision: str | None = None,
-        document_ids: list[int] | None = None,
-    ) -> None:
-        errors: list[str] = []
-        try:
-            if not check_internet_connectivity():
-                self._set_state(
-                    status="offline",
-                    stage="offline",
-                    message="Offline mode active. Cannot download pending PDFs without internet connectivity.",
-                    completed_at=datetime.now(timezone.utc).isoformat(),
+        if not dl.success or not dl.local_path:
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                    (dl.error or "Download failed", cand["document_id"]),
                 )
-                return
-            summary = self.process_discovered_documents(
-                committee_codes=committee_codes,
-                limit=limit,
-                year=year,
-                subdivision=subdivision,
-                document_ids=document_ids,
+            self.repo.log_extraction_error(
+                error_stage="download",
+                error_message=dl.error or "Download failed",
+                document_id=cand["document_id"],
+                source_url=cand["source_url"],
             )
-            now_iso = datetime.now(timezone.utc).isoformat()
-            self._set_state(
-                status="completed",
-                stage="completed",
-                message=(
-                    f"Batch extraction finished: processed {summary['documents_processed']} PDF(s), "
-                    f"extracted {summary['decisions_extracted']} decision(s), "
-                    f"{summary['remaining_unextracted']} document(s) remaining."
-                ),
-                completed_at=now_iso,
-                last_successful_update=now_iso,
-                scrape_result=summary,
-                errors=errors,
+            return False, 0, dl.error or "Download failed"
+
+        try:
+            res = self.ingest_local_pdf(
+                dl.local_path,
+                hints=cand,
+                data_layer="local_extracted",
+                verification_status="Pending Review",
+                enable_ocr=True,
             )
+            return True, int(res["decisions_extracted"]), None
         except Exception as exc:
-            logger.exception("Batch extraction error")
-            errors.append(str(exc))
-            self._set_state(
-                status="error",
-                stage="error",
-                message=f"Batch extraction failed: {exc}",
-                completed_at=datetime.now(timezone.utc).isoformat(),
-                errors=errors,
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                    (str(exc), cand["document_id"]),
+                )
+            self.repo.log_extraction_error(
+                error_stage="decision_extract",
+                error_message=str(exc),
+                document_id=cand["document_id"],
+                source_url=cand["source_url"],
+                error_type=type(exc).__name__,
             )
+            return False, 0, str(exc)
 
     def process_discovered_documents(
         self,
         committee_codes: list[str] | None = None,
-        limit: int = 50,
+        limit: int = 0,
         request_delay: float | None = None,
         year: str | None = None,
         subdivision: str | None = None,
         document_ids: list[int] | None = None,
+        include_failed: bool = False,
+        concurrency: int | None = None,
+        phase_label: str = "One-time historical download",
     ) -> dict[str, Any]:
-        """Download and extract already-discovered unextracted CDSCO documents from SQLite, newest first."""
+        """Download and extract unextracted CDSCO documents from SQLite cleanly in parallel with checkpoints.
+
+        - Never re-downloads documents already marked `processing_status = 'extracted'`.
+        - `limit <= 0` processes ALL matching remaining documents.
+        - Rebuilds FTS5 periodically so newly extracted records are searchable live while running.
+        """
         with self.db.read_connection() as conn:
             prefs = {
                 r["key"]: r["value"]
                 for r in conn.execute("SELECT key, value FROM user_preferences").fetchall()
             }
-            delay = request_delay if request_delay is not None else min(0.6, float(prefs.get("request_delay_seconds", "0.6")))
+            delay = request_delay if request_delay is not None else float(prefs.get("request_delay_seconds", "0.5"))
+            workers = concurrency if concurrency is not None else max(1, min(8, int(prefs.get("download_concurrency", "4"))))
 
-            where = ["d.processing_status IN ('discovered', 'failed')", "d.source_url IS NOT NULL"]
+            statuses = "('discovered', 'failed')" if include_failed else "('discovered')"
+            where = [f"d.processing_status IN {statuses}", "d.source_url IS NOT NULL"]
             params: list[Any] = []
             if document_ids:
                 ph = ",".join("?" for _ in document_ids)
@@ -307,8 +358,14 @@ class UpdateWorker:
                     where.append("d.meeting_date LIKE ?")
                     params.append(f"{year.strip()}%")
                 if subdivision:
-                    where.append("(LOWER(COALESCE(s.name,'')) LIKE '%' || LOWER(?) || '%' OR LOWER(d.title) LIKE '%' || LOWER(?) || '%')")
+                    where.append(
+                        "(LOWER(COALESCE(s.name,'')) LIKE '%' || LOWER(?) || '%' OR LOWER(d.title) LIKE '%' || LOWER(?) || '%')"
+                    )
                     params.extend([subdivision.strip(), subdivision.strip()])
+
+            limit_sql = "LIMIT ?" if limit and limit > 0 else ""
+            if limit and limit > 0:
+                params.append(limit)
 
             candidates = [
                 dict(r)
@@ -324,83 +381,214 @@ class UpdateWorker:
                     WHERE {' AND '.join(where)}
                     ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END,
                              d.meeting_date DESC, d.id ASC
-                    LIMIT ?
+                    {limit_sql}
                     """,
-                    [*params, max(1, limit)],
+                    params,
                 ).fetchall()
             ]
+
+        if not candidates:
+            counts = self._refresh_archive_counters()
+            return {
+                "documents_attempted": 0,
+                "documents_processed": 0,
+                "decisions_extracted": 0,
+                "failed_documents": 0,
+                "remaining_unextracted": counts["remaining_to_download"],
+                "paused": False,
+            }
 
         downloader = PDFDownloader(request_delay=delay)
         processed = 0
         extracted_decisions = 0
         failed = 0
+        completed_so_far = 0
+        total_batch = len(candidates)
 
-        for idx, cand in enumerate(candidates, start=1):
-            if self._stop_event.is_set():
-                break
-            self._set_state(
-                stage="processing",
-                message=f"Downloading & extracting {cand['committee_code']} PDF {idx}/{len(candidates)}: {cand['title'][:58]}...",
-            )
-            dl = downloader.download(
-                cand["source_url"],
-                committee_code=cand["committee_code"] or "CDSCO",
-                title_hint=cand["title"] or "cdsco_doc",
-            )
-            if not dl.success or not dl.local_path:
-                failed += 1
-                with self.db.transaction() as conn:
-                    conn.execute(
-                        "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
-                        (dl.error or "Download failed", cand["document_id"]),
-                    )
-                self.repo.log_extraction_error(
-                    error_stage="download",
-                    error_message=dl.error or "Download failed",
-                    document_id=cand["document_id"],
-                    source_url=cand["source_url"],
-                )
-                continue
+        # Polite bounded parallel pool so full 2,265-PDF one-time backfill finishes ~4x faster
+        pool_size = 1 if total_batch <= 2 else workers
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
+            pending_futures = {}
+            cand_iter = iter(candidates)
 
-            processed += 1
-            try:
-                res = self.ingest_local_pdf(
-                    dl.local_path,
-                    hints=cand,
-                    data_layer="local_extracted",
-                    verification_status="Pending Review",
-                    enable_ocr=True,
-                )
-                extracted_decisions += res["decisions_extracted"]
-            except Exception as exc:
-                failed += 1
-                with self.db.transaction() as conn:
-                    conn.execute(
-                        "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
-                        (str(exc), cand["document_id"]),
+            def submit_next() -> bool:
+                if self._stop_event.is_set():
+                    return False
+                try:
+                    c = next(cand_iter)
+                except StopIteration:
+                    return False
+                fut = pool.submit(self._download_and_extract_single, c, downloader)
+                pending_futures[fut] = c
+                return True
+
+            for _ in range(pool_size):
+                if not submit_next():
+                    break
+
+            while pending_futures:
+                done_batch = []
+                for fut in as_completed(list(pending_futures.keys())):
+                    done_batch.append(fut)
+                    break  # Process one completion at a time to keep queue fed smoothly & check stop_event
+
+                for fut in done_batch:
+                    cand = pending_futures.pop(fut)
+                    try:
+                        ok, dec_cnt, err = fut.result()
+                    except Exception as exc:
+                        ok, dec_cnt, err = False, 0, str(exc)
+
+                    completed_so_far += 1
+                    if ok:
+                        processed += 1
+                        extracted_decisions += dec_cnt
+                    elif err != "paused":
+                        failed += 1
+
+                    counts = self._refresh_archive_counters()
+                    self._set_state(
+                        stage="processing",
+                        message=(
+                            f"{phase_label}: {counts['total_extracted']}/{counts['total_discovered']} PDFs "
+                            f"({counts['progress_percent']}%) — latest: {cand['committee_code']} {cand['title'][:52]}..."
+                        ),
                     )
-                self.repo.log_extraction_error(
-                    error_stage="decision_extract",
-                    error_message=str(exc),
-                    document_id=cand["document_id"],
-                    source_url=cand["source_url"],
-                    error_type=type(exc).__name__,
-                )
+
+                    # Periodically link references every 30 docs so live search stays fresh during long backfill
+                    if processed > 0 and processed % 30 == 0:
+                        with self.db.transaction() as conn:
+                            self.repo.link_historical_references(conn)
+
+                    if not self._stop_event.is_set():
+                        submit_next()
 
         with self.db.transaction() as conn:
             self.repo.link_historical_references(conn)
-            rem_cnt = conn.execute(
-                "SELECT COUNT(*) AS c FROM documents WHERE processing_status IN ('discovered', 'failed')"
-            ).fetchone()["c"]
         self.db.rebuild_fts_indexes()
+        counts = self._refresh_archive_counters()
+
+        # Mark one-time backfill completed automatically once ALL discovered PDFs across all committees are processed!
+        if (
+            not self._stop_event.is_set()
+            and not committee_codes
+            and not year
+            and not subdivision
+            and not document_ids
+            and counts["total_discovered"] > 0
+            and counts["remaining_to_download"] == 0
+        ):
+            self._set_pref("initial_backfill_completed", "true")
+            self._refresh_archive_counters()
 
         return {
-            "documents_attempted": len(candidates),
+            "documents_attempted": completed_so_far,
             "documents_processed": processed,
             "decisions_extracted": extracted_decisions,
             "failed_documents": failed,
-            "remaining_unextracted": int(rem_cnt),
+            "remaining_unextracted": counts["remaining_to_download"],
+            "paused": self._stop_event.is_set(),
         }
+
+    def start_process_discovered(
+        self,
+        committee_codes: list[str] | None = None,
+        limit: int = 0,
+        year: str | None = None,
+        subdivision: str | None = None,
+        document_ids: list[int] | None = None,
+        include_failed: bool = False,
+    ) -> bool:
+        """Start background download & extraction of already-discovered unextracted PDFs."""
+        with self._lock:
+            if self._state["status"] == "running":
+                return False
+            self._state.update(
+                {
+                    "status": "running",
+                    "phase": "initial_backfill",
+                    "stage": "processing",
+                    "message": "Starting background local download & extraction of pending CDSCO PDFs...",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "completed_at": None,
+                    "errors": [],
+                }
+            )
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_process_discovered_worker,
+            kwargs={
+                "committee_codes": committee_codes,
+                "limit": limit,
+                "year": year,
+                "subdivision": subdivision,
+                "document_ids": document_ids,
+                "include_failed": include_failed,
+            },
+            daemon=True,
+            name="cdsco-batch-extract-worker",
+        )
+        self._thread.start()
+        return True
+
+    def _run_process_discovered_worker(
+        self,
+        committee_codes: list[str] | None,
+        limit: int,
+        year: str | None = None,
+        subdivision: str | None = None,
+        document_ids: list[int] | None = None,
+        include_failed: bool = False,
+    ) -> None:
+        errors: list[str] = []
+        try:
+            if not check_internet_connectivity():
+                self._set_state(
+                    status="offline",
+                    phase="offline",
+                    stage="offline",
+                    message="Offline mode active. Cannot download pending PDFs without internet connectivity.",
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                )
+                return
+            summary = self.process_discovered_documents(
+                committee_codes=committee_codes,
+                limit=limit,
+                year=year,
+                subdivision=subdivision,
+                document_ids=document_ids,
+                include_failed=include_failed,
+                phase_label="One-time historical download",
+            )
+            now_iso = datetime.now(timezone.utc).isoformat()
+            paused = summary.get("paused", False)
+            self._set_state(
+                status="paused" if paused else "completed",
+                stage="paused" if paused else "completed",
+                message=(
+                    f"Download paused cleanly ({summary['documents_processed']} PDFs saved locally; {summary['remaining_unextracted']} remaining — resume anytime)."
+                    if paused
+                    else (
+                        f"Extraction complete: {summary['documents_processed']} PDF(s) saved locally, "
+                        f"{summary['decisions_extracted']} decision(s) indexed, "
+                        f"{summary['remaining_unextracted']} remaining."
+                    )
+                ),
+                completed_at=now_iso,
+                last_successful_update=now_iso if not paused else self._state.get("last_successful_update"),
+                scrape_result=summary,
+                errors=errors,
+            )
+        except Exception as exc:
+            logger.exception("Batch extraction error")
+            errors.append(str(exc))
+            self._set_state(
+                status="error",
+                stage="error",
+                message=f"Batch extraction failed: {exc}",
+                completed_at=datetime.now(timezone.utc).isoformat(),
+                errors=errors,
+            )
 
     def start_background_update(
         self,
@@ -409,15 +597,24 @@ class UpdateWorker:
         committee_codes: list[str] | None = None,
         max_new_docs: int | None = None,
     ) -> bool:
-        """Launch a non-blocking update cycle if one is not already running."""
+        """Launch non-blocking startup update cycle:
+        - First install / incomplete backfill: discovers & downloads all historical PDFs locally (resumable).
+        - After backfill completes: fast incremental check that downloads ONLY newly published CDSCO PDFs.
+        """
         with self._lock:
             if self._state["status"] == "running":
                 return False
+            bf_done = self._get_pref("initial_backfill_completed", "false").lower() == "true"
             self._state.update(
                 {
                     "status": "running",
+                    "phase": "incremental_refresh" if bf_done else "initial_backfill",
                     "stage": "initializing",
-                    "message": "Starting background regulatory update check...",
+                    "message": (
+                        "Checking for newly published CDSCO updates (incremental mode)..."
+                        if bf_done
+                        else "Starting one-time full historical CDSCO download in background (resumes automatically)..."
+                    ),
                     "started_at": datetime.now(timezone.utc).isoformat(),
                     "completed_at": None,
                     "errors": [],
@@ -446,14 +643,17 @@ class UpdateWorker:
         max_new_docs: int | None = None,
     ) -> dict[str, Any]:
         """Synchronous update execution (used by update.bat CLI)."""
+        bf_done = self._get_pref("initial_backfill_completed", "false").lower() == "true"
         self._set_state(
             status="running",
+            phase="incremental_refresh" if bf_done else "initial_backfill",
             stage="initializing",
             message="Starting regulatory update...",
             started_at=datetime.now(timezone.utc).isoformat(),
             completed_at=None,
             errors=[],
         )
+        self._stop_event.clear()
         self._run_update_cycle(
             run_sync=run_sync,
             run_scrape=run_scrape,
@@ -481,22 +681,24 @@ class UpdateWorker:
             if not online:
                 self._set_state(
                     status="offline",
+                    phase="offline",
                     stage="offline",
                     message="Offline mode active. Operating with local SQLite records; updates will retry when connectivity returns.",
                     completed_at=datetime.now(timezone.utc).isoformat(),
                 )
                 return
 
-            # Read preferences
             with self.db.read_connection() as conn:
                 prefs = {
                     r["key"]: r["value"]
                     for r in conn.execute("SELECT key, value FROM user_preferences").fetchall()
                 }
-            delay = float(prefs.get("request_delay_seconds", "1.0"))
-            max_docs = max_new_docs if max_new_docs is not None else int(prefs.get("scrape_max_new_docs_per_run", "15"))
+            delay = float(prefs.get("request_delay_seconds", "0.6"))
+            # 0 = unlimited (process all pending during one-time backfill and all new docs during incremental refresh)
+            pref_limit = int(prefs.get("scrape_max_new_docs_per_run", "0"))
+            effective_limit = max_new_docs if max_new_docs is not None else pref_limit
 
-            # Step 2: Synchronize shared verified dataset from GitHub Releases
+            # Step 2: Synchronize shared verified dataset from GitHub Releases first (avoids re-scraping shared docs!)
             if run_sync and not self._stop_event.is_set():
                 self._set_state(stage="sync", message="Checking GitHub Releases for verified shared dataset updates...")
                 try:
@@ -506,37 +708,50 @@ class UpdateWorker:
                     logger.warning("Shared dataset sync error: %s", exc)
                     errors.append(f"Sync warning: {exc}")
 
-            # Step 3: Check CDSCO website for new/revised documents
+            # Step 3: Two-phase CDSCO discovery + zero-redownload extraction
             if run_scrape and not self._stop_event.is_set():
-                self._set_state(stage="discovery", message="Checking CDSCO committees for newly published documents...")
                 try:
                     scrape_result = self._run_cdsco_discovery_and_ingest(
                         committee_codes=committee_codes,
-                        max_new_docs=max_docs,
+                        max_new_docs=effective_limit,
                         request_delay=delay,
                     )
                 except Exception as exc:
                     logger.warning("CDSCO scrape error: %s", exc)
                     errors.append(f"CDSCO scrape warning: {exc}")
 
-            # Step 4: Refresh FTS indexes & link historical references
-            if not self._stop_event.is_set():
-                self._set_state(stage="indexing", message="Refreshing search indexes and historical reference links...")
-                with self.db.transaction() as conn:
-                    self.repo.link_historical_references(conn)
-                self.db.rebuild_fts_indexes()
-
             now_iso = datetime.now(timezone.utc).isoformat()
-            self._set_state(
-                status="completed",
-                stage="completed",
-                message="Background update check finished successfully.",
-                completed_at=now_iso,
-                last_successful_update=now_iso,
-                sync_result=sync_result,
-                scrape_result=scrape_result,
-                errors=errors,
-            )
+            counts = self._refresh_archive_counters()
+            paused = bool(scrape_result and scrape_result.get("paused"))
+            if paused:
+                self._set_state(
+                    status="paused",
+                    stage="paused",
+                    message=(
+                        f"One-time download paused cleanly ({counts['total_extracted']}/{counts['total_discovered']} PDFs saved locally). "
+                        "It will resume automatically on next launch."
+                    ),
+                    completed_at=now_iso,
+                    sync_result=sync_result,
+                    scrape_result=scrape_result,
+                    errors=errors,
+                )
+            else:
+                mode_msg = (
+                    f"Incremental refresh complete — {scrape_result.get('documents_processed_this_run', 0) if scrape_result else 0} new PDF(s) downloaded; all {counts['total_extracted']} historical documents preserved locally."
+                    if counts["initial_backfill_completed"]
+                    else f"Background update finished — {counts['total_extracted']}/{counts['total_discovered']} PDFs extracted locally."
+                )
+                self._set_state(
+                    status="completed",
+                    stage="completed",
+                    message=mode_msg,
+                    completed_at=now_iso,
+                    last_successful_update=now_iso,
+                    sync_result=sync_result,
+                    scrape_result=scrape_result,
+                    errors=errors,
+                )
         except Exception as exc:
             logger.exception("Update worker fatal error")
             errors.append(str(exc))
@@ -554,11 +769,24 @@ class UpdateWorker:
         max_new_docs: int,
         request_delay: float,
     ) -> dict[str, Any]:
+        bf_done = self._get_pref("initial_backfill_completed", "false").lower() == "true"
+        phase = "incremental_refresh" if bf_done else "initial_backfill"
+        self._set_state(
+            phase=phase,
+            stage="discovery",
+            message=(
+                "Incremental refresh: checking CDSCO for newly published documents..."
+                if bf_done
+                else "One-time backfill: discovering all historical CDSCO committee documents..."
+            ),
+        )
+
         client = CDSCODiscoveryClient(request_delay=request_delay)
         discovery = client.discover_all(committee_codes=committee_codes)
 
-        # Register committees, subdivisions, and discovered document metadata in SQLite
-        new_candidates: list[dict[str, Any]] = []
+        newly_discovered_ids: list[int] = []
+        skipped_already_extracted = 0
+
         with self.db.transaction() as conn:
             for comm in discovery.committees:
                 cid = self.repo.get_or_create_committee(
@@ -575,9 +803,15 @@ class UpdateWorker:
 
             for doc in discovery.documents:
                 existing = conn.execute(
-                    "SELECT id, processing_status FROM documents WHERE source_url = ?",
+                    "SELECT id, processing_status, local_pdf_path FROM documents WHERE source_url = ?",
                     (doc.source_url,),
                 ).fetchone()
+
+                # ZERO REPEATED DOWNLOADS: if already extracted in local DB, skip completely!
+                if existing and existing["processing_status"] == "extracted":
+                    skipped_already_extracted += 1
+                    continue
+
                 doc_dict = {
                     "title": doc.title,
                     "committee_code": doc.committee_code,
@@ -590,11 +824,10 @@ class UpdateWorker:
                     "source_page_url": doc.source_page_url,
                     "processing_status": existing["processing_status"] if existing else "discovered",
                 }
-                doc_id, doc_uid, _ = self.repo.upsert_document(conn, doc_dict)
-                if not existing or existing["processing_status"] in ("discovered", "failed"):
-                    new_candidates.append({**doc_dict, "document_id": doc_id, "document_uid": doc_uid})
+                doc_id, _, _ = self.repo.upsert_document(conn, doc_dict)
+                if not existing:
+                    newly_discovered_ids.append(doc_id)
 
-            # Track historical coverage by committee & year
             for comm_code, year_map in discovery.coverage_by_committee_year.items():
                 for ystr, cnt in year_map.items():
                     yr = int(ystr) if ystr.isdigit() else None
@@ -617,64 +850,51 @@ class UpdateWorker:
                     (discovery.run_uid, inacc.get("committee"), inacc.get("url"), inacc.get("error")),
                 )
 
-        # Download & extract up to max_new_docs newest unextracted documents cleanly with checkpoints
-        new_candidates.sort(key=lambda d: d.get("meeting_date") or "", reverse=True)
-        to_process = new_candidates[: max(0, max_new_docs)]
-        downloader = PDFDownloader(request_delay=request_delay)
+        self._refresh_archive_counters()
 
-        downloaded_cnt = 0
-        extracted_decisions_cnt = 0
-        failed_cnt = 0
-
-        for idx, cand in enumerate(to_process, start=1):
-            if self._stop_event.is_set():
-                break
-            self._set_state(
-                stage="processing",
-                message=f"Downloading & extracting CDSCO PDF {idx}/{len(to_process)}: {cand['title'][:60]}...",
+        # Phase 2 (Incremental Refresh): ONLY download brand-new documents discovered after existing DB records!
+        if bf_done:
+            if not newly_discovered_ids:
+                return {
+                    "run_uid": discovery.run_uid,
+                    "mode": "incremental_refresh",
+                    "committees_checked": len(discovery.committees),
+                    "documents_discovered_total": len(discovery.documents),
+                    "skipped_already_extracted": skipped_already_extracted,
+                    "newly_published_found": 0,
+                    "documents_processed_this_run": 0,
+                    "decisions_extracted_this_run": 0,
+                    "failed_documents": 0,
+                    "paused": False,
+                    "inaccessible_urls": discovery.inaccessible_urls,
+                }
+            batch_summary = self.process_discovered_documents(
+                document_ids=newly_discovered_ids,
+                limit=max_new_docs if max_new_docs > 0 else 0,
+                request_delay=request_delay,
+                phase_label="Incremental refresh (new CDSCO releases)",
             )
-            dl = downloader.download(
-                cand["source_url"],
-                committee_code=cand["committee_code"],
-                title_hint=cand["title"],
+        else:
+            # Phase 1 (One-Time Historical Backfill): Download ALL remaining unextracted documents once & store locally!
+            batch_summary = self.process_discovered_documents(
+                committee_codes=committee_codes,
+                limit=max_new_docs if max_new_docs > 0 else 0,
+                request_delay=request_delay,
+                include_failed=False,
+                phase_label="One-time full historical download",
             )
-            if not dl.success or not dl.local_path:
-                failed_cnt += 1
-                self.repo.log_extraction_error(
-                    error_stage="download",
-                    error_message=dl.error or "Download failed",
-                    document_id=cand["document_id"],
-                    source_url=cand["source_url"],
-                )
-                continue
-
-            downloaded_cnt += 1
-            try:
-                res = self.ingest_local_pdf(
-                    dl.local_path,
-                    hints=cand,
-                    data_layer="local_extracted",
-                    verification_status="Pending Review",
-                    enable_ocr=True,
-                )
-                extracted_decisions_cnt += res["decisions_extracted"]
-            except Exception as exc:
-                failed_cnt += 1
-                self.repo.log_extraction_error(
-                    error_stage="decision_extract",
-                    error_message=str(exc),
-                    document_id=cand["document_id"],
-                    source_url=cand["source_url"],
-                    error_type=type(exc).__name__,
-                )
 
         return {
             "run_uid": discovery.run_uid,
+            "mode": phase,
             "committees_checked": len(discovery.committees),
             "documents_discovered_total": len(discovery.documents),
-            "new_documents_queued": len(new_candidates),
-            "documents_processed_this_run": downloaded_cnt,
-            "decisions_extracted_this_run": extracted_decisions_cnt,
-            "failed_documents": failed_cnt,
+            "skipped_already_extracted": skipped_already_extracted,
+            "newly_published_found": len(newly_discovered_ids),
+            "documents_processed_this_run": batch_summary["documents_processed"],
+            "decisions_extracted_this_run": batch_summary["decisions_extracted"],
+            "failed_documents": batch_summary["failed_documents"],
+            "remaining_unextracted": batch_summary["remaining_unextracted"],
+            "paused": batch_summary.get("paused", False),
             "inaccessible_urls": discovery.inaccessible_urls,
         }

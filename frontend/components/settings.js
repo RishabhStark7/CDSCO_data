@@ -27,8 +27,12 @@ window.SettingsView = (() => {
               <input type="text" id="prefGithubRepo" class="input" value="${esc(p.github_repo || "RishabhStark7/CDSCO_data")}" />
             </div>
             <div>
-              <label class="field-label">Max New CDSCO PDFs Processed Per Startup Run</label>
-              <input type="number" id="prefMaxDocs" class="input" value="${esc(p.scrape_max_new_docs_per_run || "25")}" min="0" max="500" />
+              <label class="field-label">Max PDFs Per Run (0 = Unlimited One-Time Backfill &amp; All New Updates)</label>
+              <input type="number" id="prefMaxDocs" class="input" value="${esc(p.scrape_max_new_docs_per_run ?? "0")}" min="0" max="10000" />
+            </div>
+            <div>
+              <label class="field-label">Parallel Download Workers (1&ndash;8, default 4)</label>
+              <input type="number" id="prefConcurrency" class="input" value="${esc(p.download_concurrency || "4")}" min="1" max="8" />
             </div>
             <div>
               <label class="field-label">Automatic Startup Update Check</label>
@@ -94,6 +98,7 @@ window.SettingsView = (() => {
           ollama_model: document.getElementById("prefOllamaModel").value.trim(),
           github_repo: document.getElementById("prefGithubRepo").value.trim(),
           scrape_max_new_docs_per_run: document.getElementById("prefMaxDocs").value.trim(),
+          download_concurrency: document.getElementById("prefConcurrency").value.trim(),
           auto_update_on_startup: document.getElementById("prefAutoUpdate").value,
           request_delay_seconds: document.getElementById("prefDelay").value.trim(),
         });

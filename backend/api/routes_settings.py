@@ -51,7 +51,9 @@ def update_settings(request: Request, payload: SettingsUpdatePayload):
         "github_repo",
         "auto_update_on_startup",
         "auto_scrape_on_startup",
+        "initial_backfill_completed",
         "scrape_max_new_docs_per_run",
+        "download_concurrency",
         "request_delay_seconds",
         "default_sort_order",
     }

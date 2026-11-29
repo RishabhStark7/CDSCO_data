@@ -124,7 +124,7 @@ def main() -> int:
     p_upd.add_argument("--no-sync", action="store_true", help="Skip GitHub Releases sync")
     p_upd.add_argument("--no-scrape", action="store_true", help="Skip live CDSCO discovery/download")
     p_upd.add_argument("--committees", type=str, default=None, help="Comma-separated committee codes e.g. SEC,DTAB,TC")
-    p_upd.add_argument("--max-docs", type=int, default=25, help="Max new PDFs to download and extract")
+    p_upd.add_argument("--max-docs", type=int, default=0, help="Max new PDFs to download (0 = all pending/new)")
     p_upd.set_defaults(func=cmd_update)
 
     p_ext = sub.add_parser("extract-pending", help="Download and extract already-discovered CDSCO PDFs from SQLite")

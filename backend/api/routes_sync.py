@@ -24,10 +24,11 @@ class TriggerUpdatePayload(BaseModel):
 
 class ProcessPendingPayload(BaseModel):
     committee_codes: list[str] | None = None
-    limit: int = Field(50, ge=1, le=5000)
+    limit: int = Field(0, ge=0, le=10000)
     year: str | None = None
     subdivision: str | None = None
     document_ids: list[int] | None = None
+    include_failed: bool = False
 
 
 class PublishPayload(BaseModel):
@@ -67,14 +68,25 @@ def process_pending_pdfs(request: Request, payload: ProcessPendingPayload):
         year=payload.year,
         subdivision=payload.subdivision,
         document_ids=payload.document_ids,
+        include_failed=payload.include_failed,
     )
     return {
         "started": started,
         "message": (
-            f"Started batch extraction for up to {payload.limit} discovered PDF(s)."
+            "Started background download & extraction of pending PDFs."
             if started
             else "An update or extraction job is already running."
         ),
+        "status": request.app.state.worker.get_status(),
+    }
+
+
+@router.post("/updates/pause")
+def pause_update(request: Request):
+    paused = request.app.state.worker.pause()
+    return {
+        "paused": paused,
+        "message": "Pausing gracefully after current PDF completes." if paused else "No active download job to pause.",
         "status": request.app.state.worker.get_status(),
     }
 

@@ -123,3 +123,87 @@ def test_offline_mode_graceful_handling(temp_db: DatabaseManager, monkeypatch: p
     status = worker.run_sync_and_scrape_blocking(run_sync=True, run_scrape=True)
     assert status["status"] == "offline"
     assert status["is_online"] is False
+
+
+def test_one_time_backfill_then_incremental_only_no_redownload(
+    temp_db: DatabaseManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify Phase 1 downloads all docs once, flips to incremental mode, and Phase 2 downloads ONLY new releases."""
+    from backend.config import SAMPLE_PDFS_DIR
+    from scraper.discovery import DiscoveredDocument, DiscoveryResult
+    from scraper.downloader import DownloadResult
+
+    sample1 = SAMPLE_PDFS_DIR / "Recommendations Haematology 17.11.2026.pdf"
+    sample2 = SAMPLE_PDFS_DIR / "Recommendation of Technical Committee meeting 30.06.2026 (1) (1).pdf"
+
+    url1 = "https://cdsco.gov.in/mock/doc1.pdf"
+    url2 = "https://cdsco.gov.in/mock/doc2.pdf"
+    downloaded_urls: list[str] = []
+
+    def fake_download(self, url, committee_code="CDSCO", title_hint="", force=False):
+        downloaded_urls.append(url)
+        src = sample1 if url == url1 else sample2
+        return DownloadResult(success=True, local_path=src, file_sha256="sha_" + url[-8:], file_size_bytes=src.stat().st_size)
+
+    # First run: CDSCO has 1 document (url1)
+    call_num = {"n": 0}
+
+    def fake_discover_all(self, committee_codes=None, max_pages_per_committee=20):
+        call_num["n"] += 1
+        comm = DiscoveredCommittee(code="SEC", name="Subject Expert Committee (SEC)", url="https://cdsco.gov.in/sec")
+        docs = [
+            DiscoveredDocument(
+                title="SEC Haematology 17.11.2026",
+                committee_code="SEC",
+                committee_name="Subject Expert Committee (SEC)",
+                subdivision_name="SEC Oncology and Hematology",
+                meeting_date="2026-11-17",
+                publication_date="2026-11-20",
+                meeting_number="11th/26",
+                source_url=url1,
+                source_page_url="https://cdsco.gov.in/sec",
+                year=2026,
+            )
+        ]
+        if call_num["n"] >= 2:
+            # Second run: a brand-new document (url2) was published on CDSCO!
+            docs.append(
+                DiscoveredDocument(
+                    title="56th Technical Committee 30.06.2026",
+                    committee_code="TC",
+                    committee_name="Technical Committee",
+                    subdivision_name=None,
+                    meeting_date="2026-06-30",
+                    publication_date="2026-08-13",
+                    meeting_number="56th",
+                    source_url=url2,
+                    source_page_url="https://cdsco.gov.in/tc",
+                    year=2026,
+                )
+            )
+        return DiscoveryResult(run_uid=f"TEST-{call_num['n']}", committees=[comm], documents=docs)
+
+    monkeypatch.setattr("backend.updates.worker.check_internet_connectivity", lambda timeout=3.0: True)
+    monkeypatch.setattr("backend.updates.worker.CDSCODiscoveryClient.discover_all", fake_discover_all)
+    monkeypatch.setattr("backend.updates.worker.PDFDownloader.download", fake_download)
+
+    worker = UpdateWorker(temp_db)
+    # Phase 1: One-time full historical download
+    st1 = worker.run_sync_and_scrape_blocking(run_sync=False, run_scrape=True)
+    assert st1["status"] == "completed"
+    assert st1["initial_backfill_completed"] is True
+    assert downloaded_urls == [url1]
+
+    # Phase 2: Subsequent launch -> incremental mode downloads ONLY url2, NEVER re-downloads url1!
+    st2 = worker.run_sync_and_scrape_blocking(run_sync=False, run_scrape=True)
+    assert st2["status"] == "completed"
+    assert st2["phase"] == "incremental_refresh"
+    assert st2["scrape_result"]["skipped_already_extracted"] == 1
+    assert st2["scrape_result"]["newly_published_found"] == 1
+    assert downloaded_urls == [url1, url2]  # url1 was NOT re-downloaded!
+
+    # Phase 3: Third launch with no new docs -> ZERO downloads!
+    st3 = worker.run_sync_and_scrape_blocking(run_sync=False, run_scrape=True)
+    assert st3["scrape_result"]["documents_processed_this_run"] == 0
+    assert downloaded_urls == [url1, url2]
+

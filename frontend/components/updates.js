@@ -18,14 +18,23 @@ window.UpdatesView = (() => {
         <div class="grid-2">
           <div class="card">
             <h3 class="card-title">
-              <span>Automatic Startup &amp; Live CDSCO Updates</span>
-              <span class="badge ${updStatus.status === "running" ? "badge-blue" : updStatus.status === "offline" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
+              <span>Local Archive Backfill &amp; Incremental Refresh</span>
+              <span class="badge ${updStatus.status === "running" ? "badge-blue" : updStatus.status === "paused" ? "badge-amber" : updStatus.status === "offline" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
             </h3>
-            <p class="text-sm" style="margin:0 0 10px;">${esc(updStatus.message)}</p>
-            <div class="text-xs muted" style="margin-bottom:12px;">
-              Stage: <strong>${esc(updStatus.stage)}</strong> &bull;
-              Connectivity: <strong>${updStatus.is_online === false ? "Offline" : updStatus.is_online === true ? "Online" : "Pending"}</strong> &bull;
-              Last Successful Update: <strong>${esc(updStatus.last_successful_update || "N/A")}</strong>
+            <div style="margin-bottom:10px;">
+              <span class="badge ${updStatus.initial_backfill_completed ? "badge-green" : "badge-teal"}">
+                ${updStatus.initial_backfill_completed ? "Mode: Full Archive Synced — Incremental Refresh Only" : "Mode: One-Time Full Historical Download (Resumable)"}
+              </span>
+            </div>
+            <p class="text-sm" style="margin:0 0 8px;">${esc(updStatus.message)}</p>
+            <div style="background:#e2e8f0;height:10px;border-radius:999px;overflow:hidden;margin-bottom:6px;">
+              <div style="width:${Math.min(100, updStatus.progress_percent || 0)}%;height:100%;background:var(--teal-600);transition:width 0.3s ease;"></div>
+            </div>
+            <div class="text-xs muted" style="margin-bottom:10px;">
+              Local Archive: <strong>${updStatus.total_extracted || 0} / ${updStatus.total_discovered || 0} PDFs (${updStatus.progress_percent || 0}%)</strong>
+              &bull; Remaining: <strong>${updStatus.remaining_to_download || 0}</strong>
+              ${updStatus.total_failed ? `&bull; Failed: <strong>${updStatus.total_failed}</strong>` : ""}
+              <br/>Local PDF Folder: <span class="mono">${esc(updStatus.pdf_archive_dir || "%LOCALAPPDATA%\\CDSCORegulatoryEngine\\pdfs")}</span>
             </div>
             <div class="row-wrap" style="margin-bottom:8px;">
               <select id="batchYearSelect" class="select" style="width:130px;">
@@ -38,12 +47,16 @@ window.UpdatesView = (() => {
                 <option value="2021">2021</option>
                 <option value="2020">2020</option>
               </select>
-              <button class="btn btn-navy btn-sm" id="extractSec50Btn">Extract Next 50 SEC PDFs</button>
-              <button class="btn btn-teal btn-sm" id="extractSecYearBtn">Extract Selected Year SEC (All)</button>
-              <button class="btn btn-amber btn-sm" id="extractAllRemainingBtn">Extract ALL Remaining PDFs (Background)</button>
+              ${
+                updStatus.status === "running"
+                  ? `<button class="btn btn-amber btn-sm" id="pauseUpdateBtn">Pause Download (Saves Progress)</button>`
+                  : `<button class="btn btn-teal btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check & Download Newly Published PDFs" : "Resume One-Time Full Download (All Remaining)"}</button>`
+              }
+              <button class="btn btn-navy btn-sm" id="extractSecYearBtn">Prioritize Selected Year SEC</button>
+              <button class="btn btn-outline btn-sm" id="extractSec50Btn">Extract Next 50 SEC</button>
             </div>
             <div class="row-wrap">
-              <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Run Sync + CDSCO Discovery Now</button>
+              <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Run Full Sync + CDSCO Check</button>
               <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Shared Dataset</button>
               <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh Status</button>
             </div>
@@ -192,6 +205,27 @@ window.UpdatesView = (() => {
       window.CDSCOApp.pollUpdateStatus();
       render(container);
     });
+    const pauseBtn = document.getElementById("pauseUpdateBtn");
+    if (pauseBtn) {
+      pauseBtn.addEventListener("click", async () => {
+        await CDSCOApi.pauseUpdate();
+        window.CDSCOApp.pollUpdateStatus();
+        render(container);
+      });
+    }
+    const resumeBtn = document.getElementById("extractAllRemainingBtn");
+    if (resumeBtn) {
+      resumeBtn.addEventListener("click", async () => {
+        const yr = document.getElementById("batchYearSelect").value || null;
+        if (updStatus.initial_backfill_completed && !yr) {
+          await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
+        } else {
+          await CDSCOApi.processPending({ limit: 0, year: yr });
+        }
+        window.CDSCOApp.pollUpdateStatus();
+        render(container);
+      });
+    }
     document.getElementById("extractSec50Btn").addEventListener("click", async () => {
       const yr = document.getElementById("batchYearSelect").value || null;
       await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50, year: yr });
@@ -200,13 +234,7 @@ window.UpdatesView = (() => {
     });
     document.getElementById("extractSecYearBtn").addEventListener("click", async () => {
       const yr = document.getElementById("batchYearSelect").value || null;
-      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 2500, year: yr });
-      window.CDSCOApp.pollUpdateStatus();
-      render(container);
-    });
-    document.getElementById("extractAllRemainingBtn").addEventListener("click", async () => {
-      const yr = document.getElementById("batchYearSelect").value || null;
-      await CDSCOApi.processPending({ limit: 3000, year: yr });
+      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 0, year: yr });
       window.CDSCOApp.pollUpdateStatus();
       render(container);
     });
