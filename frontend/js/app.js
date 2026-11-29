@@ -7,24 +7,23 @@ window.CDSCOApp = (() => {
   let lastBannerMsg = "";
 
   const VIEW_META = {
-    overview: ["Overview", "Regulatory KPIs, dataset provenance, and committee analytics", OverviewView],
-    search: ["Drug & FDC Search", "Ingredient-normalized single-salt and strict FDC search engine", SearchView],
-    manufacturers: ["Manufacturer Search", "Applicant and pharmaceutical company regulatory histories", ManufacturersView],
-    committees: ["Committee Explorer", "Dynamic CDSCO committee hierarchy, SEC subdivisions, and historical coverage", CommitteesView],
-    timeline: ["Regulatory Timeline", "Chronological histories distinguishing current decisions from historical references", TimelineView],
-    chatbot: ["AI Regulatory Chatbot", "Deterministic RAG assistant powered by local Ollama with approval safeguards", ChatbotView],
-    library: ["Document Library", "Indexed CDSCO PDFs, direct source links, and official URL submission", LibraryView],
-    updates: ["Update Centre", "Automatic startup sync, GitHub Releases verification, and Data Quality Review Queue", UpdatesView],
-    settings: ["Settings", "Local Ollama configuration, update preferences, exports, and diagnostics", SettingsView],
+    overview: ["Overview", OverviewView],
+    search: ["Drug Search", SearchView],
+    manufacturers: ["Manufacturers", ManufacturersView],
+    committees: ["Committees", CommitteesView],
+    timeline: ["Timeline", TimelineView],
+    chatbot: ["AI Assistant", ChatbotView],
+    library: ["Documents", LibraryView],
+    updates: ["Update Centre", UpdatesView],
+    settings: ["Settings", SettingsView],
   };
 
   async function navigate(viewName, opts = {}) {
     if (!VIEW_META[viewName]) viewName = "overview";
     currentView = viewName;
 
-    const [title, subtitle, viewMod] = VIEW_META[viewName];
+    const [title, viewMod] = VIEW_META[viewName];
     document.getElementById("pageTitle").textContent = title;
-    document.getElementById("pageSubtitle").textContent = subtitle;
 
     document.querySelectorAll("#navList .nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
@@ -295,8 +294,8 @@ window.CDSCOApp = (() => {
       try {
         const st = await CDSCOApi.getChatStatus();
         subEl.textContent = st.available && st.model_installed
-          ? `Ollama connected (${st.configured_model})`
-          : "Deterministic DB-grounded mode (Ollama offline)";
+          ? `Ollama · ${st.configured_model}`
+          : "Local database search";
         dotEl.className = `dot ${st.available && st.model_installed ? "dot-idle" : "dot-offline"}`;
       } catch (_) {}
     }
@@ -468,7 +467,7 @@ window.CDSCOApp = (() => {
     document.getElementById("topbarUpdateBtn").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      btn.textContent = "Checking...";
+      btn.textContent = "Syncing...";
       try {
         await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
         pollUpdateStatus();
@@ -476,7 +475,7 @@ window.CDSCOApp = (() => {
         alert("Update check error: " + err.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = "Check Updates";
+        btn.textContent = "Sync";
       }
     });
 

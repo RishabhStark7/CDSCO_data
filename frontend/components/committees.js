@@ -1,49 +1,43 @@
-/* Committee Explorer & Historical Coverage View */
+/* Committee Explorer & Coverage View — Clean 1mg Theme */
 
 window.CommitteesView = (() => {
   const esc = window.CDSCOCharts.esc;
 
   async function render(container) {
-    container.innerHTML = `<div class="loading-box">Loading committee structure and historical coverage...</div>`;
+    container.innerHTML = `<div class="loading-box">Loading committees...</div>`;
     const data = await CDSCOApi.getCommittees();
 
     container.innerHTML = `
       <div class="stack">
-        <div class="alert alert-info text-sm">
-          <strong>Coverage Transparency Notice:</strong> ${esc(data.coverage_notice)}
-        </div>
-
         <div class="grid-2">
           ${data.committees
             .map(
               (c) => `
             <div class="card">
               <div class="card-title">
-                <span>${esc(c.name)} <span class="badge badge-slate">${esc(c.code)}</span></span>
+                <span>${esc(c.name)}</span>
                 <div class="row-wrap">
-                  <button class="btn btn-outline btn-xs" data-browse-comm="${esc(c.code)}">Browse Decisions</button>
+                  <button class="btn btn-outline btn-xs" data-browse-comm="${esc(c.code)}">View Decisions</button>
                   <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { committee: c.code })}">Excel</a>
                 </div>
               </div>
-              <p class="text-xs muted" style="margin:0 0 10px;">${esc(c.description || "")}</p>
-              <div class="row-wrap" style="margin-bottom:10px;">
-                <span class="badge badge-blue">Documents: ${c.document_count}</span>
-                <span class="badge badge-teal">Decisions: ${c.decision_count}</span>
-                ${c.earliest_date ? `<span class="badge badge-slate">Range: ${esc(c.earliest_date)} to ${esc(c.latest_date)}</span>` : ""}
-                ${c.discovered_dynamically ? `<span class="badge badge-amber">Dynamically Discovered</span>` : ""}
+              <div class="row-wrap" style="margin-bottom:12px;gap:16px;">
+                <span class="text-sm muted">Documents: <strong style="color:var(--ink-900);">${c.document_count}</strong></span>
+                <span class="text-sm muted">Decisions: <strong style="color:var(--ink-900);">${c.decision_count}</strong></span>
+                ${c.earliest_date ? `<span class="text-sm muted">${esc(c.earliest_date)} &ndash; ${esc(c.latest_date)}</span>` : ""}
               </div>
 
               ${
                 c.subdivisions && c.subdivisions.length
                   ? `
-                <div style="margin-top:8px;">
-                  <div class="field-label">Therapeutic Subdivisions (${c.subdivisions.length})</div>
-                  <div class="row-wrap" style="gap:6px;">
+                <div style="margin-top:12px;">
+                  <div class="field-label">Subdivisions (${c.subdivisions.length})</div>
+                  <div class="row-wrap" style="gap:8px;margin-top:4px;">
                     ${c.subdivisions
                       .map(
                         (s) => `
                       <button class="pill" data-browse-comm="${esc(c.code)}" data-browse-sub="${esc(s.name)}">
-                        ${esc(s.name)} (${s.decision_count} dec / ${s.document_count} doc)
+                        ${esc(s.name)} (${s.decision_count})
                       </button>`
                       )
                       .join("")}
@@ -55,15 +49,15 @@ window.CommitteesView = (() => {
               ${
                 c.yearly_coverage && c.yearly_coverage.length
                   ? `
-                <div style="margin-top:10px;">
-                  <div class="field-label">Indexed Yearly Coverage</div>
-                  <div class="row-wrap" style="gap:6px;">
+                <div style="margin-top:16px;">
+                  <div class="field-label">Coverage by Year</div>
+                  <div class="row-wrap" style="gap:6px;margin-top:4px;">
                     ${c.yearly_coverage
-                      .map((y) => `<span class="badge badge-slate">${esc(y.year)}: ${y.documents} doc / ${y.decisions} dec</span>`)
+                      .map((y) => `<span class="badge badge-slate">${esc(y.year)}: ${y.documents} docs</span>`)
                       .join("")}
                   </div>
                 </div>`
-                  : `<div class="text-xs muted" style="margin-top:8px;">No documents extracted for this committee yet. Run Update Centre to discover historical PDFs.</div>`
+                  : ""
               }
             </div>`
             )
@@ -74,10 +68,10 @@ window.CommitteesView = (() => {
           data.inaccessible_sources && data.inaccessible_sources.length
             ? `
           <div class="card">
-            <h3 class="card-title">Inaccessible / Missing CDSCO Sources (${data.inaccessible_sources.length})</h3>
+            <h3 class="card-title">Inaccessible Sources (${data.inaccessible_sources.length})</h3>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Committee</th><th>URL</th><th>Error</th><th>Checked At</th></tr></thead>
+                <thead><tr><th>Committee</th><th>URL</th><th>Error</th><th>Checked</th></tr></thead>
                 <tbody>
                   ${data.inaccessible_sources
                     .map(

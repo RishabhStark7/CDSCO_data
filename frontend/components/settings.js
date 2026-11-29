@@ -54,12 +54,9 @@ window.SettingsView = (() => {
 
         <div class="card">
           <h3 class="card-title">Master Dataset Export</h3>
-          <p class="text-xs muted" style="margin:0 0 12px;">
-            Export all indexed CDSCO regulatory decisions with exact committee wording, controlled classifications, verified regulatory status notes, original CDSCO PDF URLs, and source page numbers.
-          </p>
           <div class="row-wrap">
-            <a class="btn btn-navy btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Download Full Master Excel (.xlsx)</a>
-            <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Download Full Master CSV (.csv)</a>
+            <a class="btn btn-primary btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export Excel (.xlsx)</a>
+            <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Export CSV (.csv)</a>
           </div>
         </div>
 

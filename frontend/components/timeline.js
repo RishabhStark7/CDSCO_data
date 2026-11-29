@@ -43,12 +43,8 @@ window.TimelineView = (() => {
       }
 
       bodyEl.innerHTML = `
-        <div class="alert alert-info text-sm">
-          <strong>Timeline Notice:</strong> ${esc(data.disclaimer)}
-          <div style="margin-top:6px;">
-            <span class="badge badge-teal">Current Meeting Decisions: ${data.current_decision_count}</span>
-            <span class="badge badge-amber" style="margin-left:6px;">Historical References Cited: ${data.historical_reference_count}</span>
-          </div>
+        <div class="text-xs muted" style="margin-bottom:16px;">
+          ${esc(data.disclaimer)}
         </div>
         <div class="timeline-list">
           ${data.events

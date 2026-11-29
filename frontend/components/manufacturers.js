@@ -8,14 +8,14 @@ window.ManufacturersView = (() => {
       <div class="stack">
         <div class="card">
           <div class="row-wrap">
-            <input type="text" id="mfrSearchInput" class="input" style="max-width:420px;"
-              placeholder="Search pharmaceutical manufacturer / applicant (e.g. Pfizer, Novo Nordisk, Takeda, Micro Crispr)..." />
-            <button class="btn btn-navy" id="mfrSearchBtn">Search Manufacturers</button>
+            <input type="text" id="mfrSearchInput" class="input" style="max-width:424px;"
+              placeholder="Search manufacturer or applicant..." />
+            <button class="btn btn-primary" id="mfrSearchBtn">Search</button>
           </div>
         </div>
         <div class="grid-2">
           <div class="card">
-            <h3 class="card-title">Indexed Manufacturers</h3>
+            <h3 class="card-title">Manufacturers</h3>
             <div id="mfrList">Loading...</div>
           </div>
           <div class="card">
@@ -23,7 +23,7 @@ window.ManufacturersView = (() => {
               <span id="mfrHistTitle">Select a manufacturer</span>
               <span id="mfrExportBtns"></span>
             </h3>
-            <div id="mfrHistory" class="muted text-sm">Click any manufacturer on the left to inspect all CDSCO committee decisions and export their history.</div>
+            <div id="mfrHistory" class="muted text-sm">Select any manufacturer to view decisions and export history.</div>
           </div>
         </div>
       </div>

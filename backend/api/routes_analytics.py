@@ -242,3 +242,56 @@ def list_manufacturers(
             [*params, limit],
         ).fetchall()
     return {"total": len(rows), "manufacturers": [dict(r) for r in rows]}
+
+
+@router.get("/drugs")
+def list_all_drugs(
+    request: Request,
+    q: str = Query(""),
+    letter: str = Query("", description="Optional A-Z initial letter filter"),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """Return all indexed drugs/products in the database for featured browsing & search."""
+    db = request.app.state.db
+    where = ["d.drug_name IS NOT NULL", "TRIM(d.drug_name) != ''"]
+    params: list = []
+
+    if q.strip():
+        where.append("(LOWER(d.drug_name) LIKE '%' || LOWER(?) || '%' OR LOWER(COALESCE(d.active_ingredients_text,'')) LIKE '%' || LOWER(?) || '%')")
+        params.extend([q.strip(), q.strip()])
+    if letter.strip() and len(letter.strip()) == 1:
+        lt = letter.strip().upper()
+        if lt == "#":
+            where.append("SUBSTR(UPPER(TRIM(d.drug_name)), 1, 1) NOT BETWEEN 'A' AND 'Z'")
+        else:
+            where.append("UPPER(TRIM(d.drug_name)) LIKE ? || '%'")
+            params.append(lt)
+
+    with db.read_connection() as conn:
+        total_all = conn.execute(
+            "SELECT COUNT(DISTINCT LOWER(TRIM(drug_name))) AS c FROM decisions WHERE drug_name IS NOT NULL AND TRIM(drug_name) != ''"
+        ).fetchone()["c"]
+        rows = conn.execute(
+            f"""
+            SELECT TRIM(d.drug_name) AS drug_name,
+                   MAX(d.is_fdc) AS is_fdc,
+                   MAX(d.brand_name) AS brand_name,
+                   COUNT(d.id) AS decision_count,
+                   COUNT(DISTINCT d.manufacturer_id) AS manufacturer_count,
+                   MAX(d.meeting_date) AS latest_meeting_date,
+                   GROUP_CONCAT(DISTINCT c.code) AS committees
+            FROM decisions d
+            LEFT JOIN committees c ON c.id = d.committee_id
+            WHERE {' AND '.join(where)}
+            GROUP BY LOWER(TRIM(d.drug_name))
+            ORDER BY decision_count DESC, LOWER(TRIM(d.drug_name)) ASC
+            LIMIT ?
+            """,
+            [*params, limit],
+        ).fetchall()
+
+    return {
+        "total_unique_drugs": int(total_all),
+        "returned": len(rows),
+        "drugs": [dict(r) for r in rows],
+    }

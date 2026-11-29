@@ -3,22 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
   <title>CDSCO Regulatory Intelligence Engine</title>
-  <link rel="stylesheet" href="/static/css/app.css" />
+  <link rel="stylesheet" href="/static/css/app.css?v=2.0" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Sidebar Navigation -->
+    <!-- Clean 1mg-inspired Light Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-mark">CR</div>
-        <div>
+        <div class="brand-mark">1mg</div>
+        <div class="brand-text">
           <div class="brand-title">CDSCO RegIntel</div>
-          <div class="brand-sub">Local Regulatory Engine</div>
+          <div class="brand-sub">Regulatory Intelligence</div>
         </div>
       </div>
 
-      <nav class="nav-list" id="navList">
+      <nav class="nav-list" id="navList" aria-label="Main Navigation">
         <button class="nav-item active" data-view="overview">
           <span class="nav-icon">&#9635;</span><span>Overview</span>
         </button>
@@ -26,19 +27,19 @@
           <span class="nav-icon">&#128269;</span><span>Drug Search</span>
         </button>
         <button class="nav-item" data-view="manufacturers">
-          <span class="nav-icon">&#127981;</span><span>Manufacturer Search</span>
+          <span class="nav-icon">&#127981;</span><span>Manufacturers</span>
         </button>
         <button class="nav-item" data-view="committees">
-          <span class="nav-icon">&#127963;</span><span>Committee Explorer</span>
+          <span class="nav-icon">&#127963;</span><span>Committees</span>
         </button>
         <button class="nav-item" data-view="timeline">
-          <span class="nav-icon">&#128337;</span><span>Regulatory Timeline</span>
+          <span class="nav-icon">&#128337;</span><span>Timeline</span>
         </button>
         <button class="nav-item" data-view="chatbot">
-          <span class="nav-icon">&#129302;</span><span>AI Chatbot</span>
+          <span class="nav-icon">&#128172;</span><span>AI Assistant</span>
         </button>
         <button class="nav-item" data-view="library">
-          <span class="nav-icon">&#128196;</span><span>Document Library</span>
+          <span class="nav-icon">&#128196;</span><span>Documents</span>
         </button>
         <button class="nav-item" data-view="updates">
           <span class="nav-icon">&#8635;</span><span>Update Centre</span>
@@ -52,9 +53,8 @@
       <div class="sidebar-footer">
         <div class="status-pill" id="sidebarUpdatePill">
           <span class="dot dot-idle"></span>
-          <span id="sidebarUpdateText">Local SQLite Ready</span>
+          <span id="sidebarUpdateText">Local DB Ready</span>
         </div>
-        <div class="sidebar-note">100% Local-First &bull; Zero Paid APIs</div>
       </div>
     </aside>
 
@@ -63,42 +63,43 @@
       <header class="topbar">
         <div class="topbar-left">
           <button class="btn-icon mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle navigation">&#9776;</button>
-          <div>
-            <h1 class="page-title" id="pageTitle">Overview</h1>
-            <p class="page-subtitle" id="pageSubtitle">Indian CDSCO committee intelligence &amp; regulatory traceability</p>
-          </div>
+          <h1 class="page-title" id="pageTitle">Overview</h1>
         </div>
-        <div class="topbar-right">
+
+        <div class="topbar-center">
           <div class="global-search-bar" id="globalSearchBar">
             <input type="text" id="globalQuickSearch" class="quick-search-input"
               placeholder="Search drug, salt, FDC, manufacturer, or decision..." autocomplete="off" />
-            <button class="btn btn-navy btn-sm" id="globalSearchBtn">Search</button>
+            <button class="btn btn-primary" id="globalSearchBtn">Search</button>
             <div class="autocomplete-list hidden" id="globalAcList"></div>
           </div>
-          <div class="conn-badge" id="connBadge">Checking status...</div>
-          <button class="btn btn-teal btn-sm" id="topbarUpdateBtn">Check Updates</button>
+        </div>
+
+        <div class="topbar-right">
+          <span class="conn-badge" id="connBadge">Connecting</span>
+          <button class="btn btn-outline btn-sm" id="topbarUpdateBtn">Sync</button>
         </div>
       </header>
 
-      <!-- Live Update Notification Banner -->
+      <!-- Live Progress Banner (shown only while updating or on completion) -->
       <div class="update-banner hidden" id="updateBanner">
         <span id="updateBannerText"></span>
         <button class="btn-link" id="dismissBannerBtn">Dismiss</button>
       </div>
 
-      <!-- View Container -->
+      <!-- Page Content -->
       <main class="content" id="viewContainer">
-        <div class="loading-box">Loading local regulatory database...</div>
+        <div class="loading-box">Loading regulatory database...</div>
       </main>
     </div>
   </div>
 
-  <!-- Decision Detail & Manual Correction Modal -->
+  <!-- Decision Detail & Audit Modal -->
   <div class="modal-backdrop hidden" id="decisionModalBackdrop">
     <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-header">
         <div>
-          <h2 id="modalTitle">Regulatory Decision Detail</h2>
+          <h2 id="modalTitle">Regulatory Decision</h2>
           <div class="modal-sub" id="modalSubtitle"></div>
         </div>
         <button class="btn-icon" id="closeModalBtn" aria-label="Close">&times;</button>
@@ -107,52 +108,50 @@
     </div>
   </div>
 
-  <!-- Persistent Floating AI Chatbot Widget (Closed by Default on All Pages) -->
-  <button class="chat-fab" id="chatFab" aria-label="Open AI Regulatory Assistant">
-    <span class="chat-fab-icon">&#129302;</span>
-    <span>AI Chatbot</span>
+  <!-- Persistent Floating AI Chatbot (Closed State by Default on All Pages) -->
+  <button class="chat-fab" id="chatFab" aria-label="Open AI Assistant">
+    <span class="chat-fab-icon">&#128172;</span>
+    <span>Ask AI</span>
     <span class="dot dot-idle" id="chatFabDot"></span>
   </button>
 
-  <section class="chat-drawer hidden" id="chatDrawer" aria-label="AI Regulatory Assistant">
+  <section class="chat-drawer hidden" id="chatDrawer" aria-label="Regulatory AI Assistant">
     <div class="chat-drawer-header">
       <div>
-        <div class="chat-drawer-title">CDSCO AI Assistant</div>
-        <div class="chat-drawer-sub" id="chatDrawerStatus">Deterministic DB-grounded &bull; Ollama optional</div>
+        <div class="chat-drawer-title">Regulatory Assistant</div>
+        <div class="chat-drawer-sub" id="chatDrawerStatus">Checking status...</div>
       </div>
-      <div class="row-wrap" style="gap:6px;">
-        <button class="btn-drawer-act" id="chatDrawerExpand" title="Open full-page AI Chatbot">&#8599; Full View</button>
-        <button class="btn-drawer-act" id="chatDrawerClose" aria-label="Close AI Chatbot">&times;</button>
+      <div class="row-wrap" style="gap:8px;">
+        <button class="btn-drawer-act" id="chatDrawerExpand" title="Open full view">&#8599;</button>
+        <button class="btn-drawer-act" id="chatDrawerClose" aria-label="Close">&times;</button>
       </div>
     </div>
     <div class="chat-drawer-chips" id="chatDrawerChips">
-      <button class="pill" data-q="Is tadalafil + paracetamol approved?">Tadalafil + Paracetamol?</button>
-      <button class="pill" data-q="Which drugs were recommended for prohibition?">Prohibition list</button>
-      <button class="pill" data-q="What did SEC recommend for Siponimod?">Siponimod SEC?</button>
+      <button class="pill" data-q="Is tadalafil + paracetamol approved?">Tadalafil + Paracetamol</button>
+      <button class="pill" data-q="Which drugs were recommended for prohibition?">Prohibitions</button>
+      <button class="pill" data-q="What did SEC recommend for Siponimod?">Siponimod</button>
     </div>
     <div class="chat-drawer-messages" id="chatDrawerMessages">
-      <div class="muted text-xs" style="padding:8px;">
-        Ask any regulatory question from any page. Answers are strictly grounded in indexed CDSCO records with source PDF citations.
-      </div>
+      <div class="muted text-xs" style="padding:8px;">Ask about approvals, SEC/DTAB decisions, FDCs, or manufacturers.</div>
     </div>
     <div class="chat-drawer-input-row">
-      <input type="text" id="chatDrawerInput" class="input" placeholder="Ask about drug approval, SEC, DTAB, FDC..." />
-      <button class="btn btn-teal btn-sm" id="chatDrawerSend">Ask</button>
+      <input type="text" id="chatDrawerInput" class="input" placeholder="Ask a regulatory question..." />
+      <button class="btn btn-primary btn-sm" id="chatDrawerSend">Send</button>
     </div>
   </section>
 
-  <!-- Local Scripts (Zero CDN Dependencies) -->
-  <script src="/static/js/api.js?v=1.3"></script>
-  <script src="/static/js/charts.js?v=1.3"></script>
-  <script src="/static/components/overview.js?v=1.3"></script>
-  <script src="/static/components/search.js?v=1.3"></script>
-  <script src="/static/components/manufacturers.js?v=1.3"></script>
-  <script src="/static/components/committees.js?v=1.3"></script>
-  <script src="/static/components/timeline.js?v=1.3"></script>
-  <script src="/static/components/chatbot.js?v=1.3"></script>
-  <script src="/static/components/library.js?v=1.3"></script>
-  <script src="/static/components/updates.js?v=1.4"></script>
-  <script src="/static/components/settings.js?v=1.4"></script>
-  <script src="/static/js/app.js?v=1.4"></script>
+  <!-- Locally Bundled Scripts (Zero External CDN) -->
+  <script src="/static/js/api.js?v=2.0"></script>
+  <script src="/static/js/charts.js?v=2.0"></script>
+  <script src="/static/components/overview.js?v=2.0"></script>
+  <script src="/static/components/search.js?v=2.0"></script>
+  <script src="/static/components/manufacturers.js?v=2.0"></script>
+  <script src="/static/components/committees.js?v=2.0"></script>
+  <script src="/static/components/timeline.js?v=2.0"></script>
+  <script src="/static/components/chatbot.js?v=2.0"></script>
+  <script src="/static/components/library.js?v=2.0"></script>
+  <script src="/static/components/updates.js?v=2.0"></script>
+  <script src="/static/components/settings.js?v=2.0"></script>
+  <script src="/static/js/app.js?v=2.0"></script>
 </body>
 </html>

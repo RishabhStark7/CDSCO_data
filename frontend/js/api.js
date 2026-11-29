@@ -48,6 +48,7 @@ window.CDSCOApi = (() => {
     ingestSamples: () => request("/api/documents/ingest-samples", { method: "POST" }),
     getCommittees: () => request("/api/committees"),
     getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),
+    getDrugs: (params = {}) => request(`/api/drugs${qs(params)}`),
     getChatStatus: () => request("/api/chat/status"),
     askChat: (question, confirm_normalized = false) =>
       request("/api/chat", { method: "POST", body: JSON.stringify({ question, confirm_normalized }) }),

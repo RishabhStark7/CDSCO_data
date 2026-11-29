@@ -60,14 +60,11 @@ window.LibraryView = (() => {
         </div>
 
         <div class="card">
-          <h3 class="card-title">Submit Official CDSCO PDF URL for Direct Ingestion</h3>
-          <p class="text-xs muted" style="margin:0 0 10px;">
-            Only official Indian government regulatory domains (cdsco.gov.in, mohfw.gov.in, egazette.gov.in, ipc.gov.in) are accepted. Imported decisions are marked <strong>Pending Review</strong> and never treated as independently verified automatically.
-          </p>
+          <h3 class="card-title">Import Official CDSCO PDF URL</h3>
           <div class="row-wrap">
             <input type="url" id="ingestUrlInput" class="input" style="flex:1;min-width:260px;"
-              placeholder="https://cdsco.gov.in/opencms/opencms/system/modules/CDSCO.WEB/elements/common_download.jsp?num_id_pk=..." />
-            <select id="ingestComm" class="select" style="width:150px;">
+              placeholder="https://cdsco.gov.in/... (official cdsco.gov.in / mohfw.gov.in / egazette.gov.in URL)" />
+            <select id="ingestComm" class="select" style="width:152px;">
               <option value="SEC">SEC</option>
               <option value="DTAB">DTAB</option>
               <option value="DCC">DCC</option>
@@ -75,7 +72,7 @@ window.LibraryView = (() => {
               <option value="APEX">Apex Committee</option>
               <option value="IND">IND</option>
             </select>
-            <button class="btn btn-teal" id="ingestUrlBtn">Validate &amp; Import PDF</button>
+            <button class="btn btn-primary" id="ingestUrlBtn">Import PDF</button>
           </div>
           <div id="ingestStatus" class="text-sm" style="margin-top:8px;"></div>
         </div>
