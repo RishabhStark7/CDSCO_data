@@ -86,6 +86,13 @@ def create_app(db_manager: DatabaseManager | None = None, enable_startup_updates
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def no_cache_frontend(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return response
+
     # API routers
     app.include_router(routes_analytics.router)
     app.include_router(routes_search.router)

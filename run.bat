@@ -19,8 +19,8 @@ echo   Press Ctrl+C in this window to stop the local server.
 echo ================================================================
 echo.
 
-REM Open the local dashboard in default browser after a brief delay so server binds first
-start "" cmd /c "timeout /t 2 /nobreak >nul && start http://localhost:8000"
+REM Wait until FastAPI health endpoint responds before opening the browser
+start "" powershell -NoProfile -WindowStyle Hidden -Command "for ($i=0; $i -lt 30; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/api/health' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { Start-Process 'http://localhost:8000'; break } } catch {}; Start-Sleep -Milliseconds 500 }"
 
 ".venv\Scripts\python.exe" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 exit /b %errorlevel%
