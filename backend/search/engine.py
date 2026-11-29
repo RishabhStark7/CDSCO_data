@@ -1,0 +1,830 @@
+"""Deterministic regulatory search engine: single-ingredient, strict FDC, FTS5, and autocomplete."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Any
+
+from rapidfuzz import fuzz
+
+from backend.database.db import DatabaseManager
+from backend.search.external import (
+    NO_RESULT_LEGAL_DISCLAIMER,
+    NO_RESULT_PRIMARY_NOTICE,
+    build_external_search_links,
+)
+from backend.search.normalizer import IngredientDictionary, ParsedIngredientQuery, norm_text
+
+
+def _sanitize_fts_query(query: str) -> str:
+    tokens = re.findall(r"[A-Za-z0-9\-]+", query)
+    if not tokens:
+        return ""
+    return " AND ".join(f'"{t}"*' for t in tokens[:12])
+
+
+def _date_sort_key(row: dict[str, Any], newest_first: bool = True) -> tuple[int, str, int]:
+    d = row.get("meeting_date") or ""
+    if newest_first:
+        # Non-empty dates first, descending
+        return (0 if d else 1, d, int(row.get("id", 0)))
+    return (0 if d else 1, d, int(row.get("id", 0)))
+
+
+def _sort_decisions(rows: list[dict[str, Any]], sort_order: str = "newest") -> list[dict[str, Any]]:
+    newest = sort_order != "oldest"
+    with_date = [r for r in rows if r.get("meeting_date")]
+    without_date = [r for r in rows if not r.get("meeting_date")]
+    with_date.sort(key=lambda r: (r["meeting_date"], r.get("id", 0)), reverse=newest)
+    without_date.sort(key=lambda r: r.get("id", 0), reverse=newest)
+    return with_date + without_date
+
+
+class RegulatorySearchEngine:
+    """Ingredient-aware deterministic search engine over SQLite + FTS5 + RapidFuzz."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
+
+    def search(
+        self,
+        query: str = "",
+        mode: str = "auto",
+        committee: str | None = None,
+        subdivision: str | None = None,
+        manufacturer: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        classification: str | None = None,
+        proposal_type: str | None = None,
+        verification_status: str | None = None,
+        data_layer: str | None = None,
+        sort: str = "newest",
+        confirm_normalized: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        clean_q = (query or "").strip()
+        filters = {
+            "committee": committee,
+            "subdivision": subdivision,
+            "manufacturer": manufacturer,
+            "date_from": date_from,
+            "date_to": date_to,
+            "classification": classification,
+            "proposal_type": proposal_type,
+            "verification_status": verification_status,
+            "data_layer": data_layer,
+        }
+
+        with self.db.read_connection() as conn:
+            # No search text -> filtered browse
+            if not clean_q:
+                rows = self._query_filtered_decisions(conn, filters=filters)
+                rows = _sort_decisions(rows, sort)
+                total = len(rows)
+                page_rows = rows[offset : offset + limit]
+                return self._build_response(
+                    query=clean_q,
+                    mode=mode,
+                    effective_mode="browse",
+                    results=page_rows,
+                    total=total,
+                    parsed=None,
+                    sort=sort,
+                )
+
+            if mode == "manufacturer":
+                return self._search_manufacturer(conn, clean_q, filters, sort, limit, offset)
+            if mode == "brand":
+                return self._search_brand(conn, clean_q, filters, sort, limit, offset)
+            if mode == "committee":
+                return self._search_committee(conn, clean_q, filters, sort, limit, offset)
+            if mode == "application_number":
+                return self._search_application_number(conn, clean_q, filters, sort, limit, offset)
+            if mode == "full_text":
+                return self._search_full_text(conn, clean_q, filters, sort, limit, offset)
+
+            # Drug / Ingredient / Exact FDC / Auto mode
+            dictionary = IngredientDictionary(conn)
+            parsed = dictionary.parse_query(clean_q)
+
+            # Confirmation gate for duplicate ingredients or ambiguous space-separated parses
+            if parsed.needs_confirmation and not confirm_normalized:
+                ing_names = [r.canonical_name for r in parsed.unique_resolved]
+                return {
+                    "status": "confirmation_required",
+                    "query": clean_q,
+                    "mode": mode,
+                    "effective_mode": "strict_fdc" if parsed.is_multi_ingredient else "drug",
+                    "parsed_query": parsed.to_dict(),
+                    "requires_confirmation": True,
+                    "confirmation_reasons": parsed.confirmation_reasons,
+                    "duplicate_warnings": parsed.duplicate_warnings,
+                    "normalized_interpretation": parsed.normalized_interpretation,
+                    "message": " ".join(parsed.confirmation_reasons),
+                    "total": 0,
+                    "results": [],
+                    "categories": {},
+                    "fdc_groups": {},
+                    "external_search": build_external_search_links(clean_q, ing_names),
+                }
+
+            if mode == "exact_fdc" or parsed.is_multi_ingredient:
+                return self._search_strict_fdc(
+                    conn, dictionary, parsed, filters, sort, limit, offset, mode
+                )
+
+            # Single-ingredient or single-term drug search
+            return self._search_single_ingredient(
+                conn, dictionary, parsed, filters, sort, limit, offset, mode
+            )
+
+    def _query_filtered_decisions(
+        self,
+        conn: sqlite3.Connection,
+        filters: dict[str, str | None],
+        decision_ids: list[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        where: list[str] = ["1=1"]
+        params: list[Any] = []
+
+        if decision_ids is not None:
+            if not decision_ids:
+                return []
+            placeholders = ",".join("?" for _ in decision_ids)
+            where.append(f"d.id IN ({placeholders})")
+            params.extend(decision_ids)
+
+        if filters.get("committee"):
+            where.append("(LOWER(c.code) = LOWER(?) OR LOWER(d.committee_name) LIKE '%' || LOWER(?) || '%')")
+            params.extend([filters["committee"], filters["committee"]])
+        if filters.get("subdivision"):
+            where.append("LOWER(COALESCE(d.subdivision_name, '')) LIKE '%' || LOWER(?) || '%'")
+            params.append(filters["subdivision"])
+        if filters.get("manufacturer"):
+            where.append(
+                "(LOWER(COALESCE(d.manufacturer_name, '')) LIKE '%' || LOWER(?) || '%' "
+                "OR LOWER(COALESCE(m.canonical_name, '')) LIKE '%' || LOWER(?) || '%')"
+            )
+            params.extend([filters["manufacturer"], filters["manufacturer"]])
+        if filters.get("date_from"):
+            where.append("d.meeting_date >= ?")
+            params.append(filters["date_from"])
+        if filters.get("date_to"):
+            where.append("d.meeting_date <= ?")
+            params.append(filters["date_to"])
+        if filters.get("classification"):
+            where.append("d.decision_classification = ?")
+            params.append(filters["classification"])
+        if filters.get("proposal_type"):
+            where.append("LOWER(COALESCE(d.proposal_type, '')) LIKE '%' || LOWER(?) || '%'")
+            params.append(filters["proposal_type"])
+        if filters.get("verification_status"):
+            where.append("d.verification_status = ?")
+            params.append(filters["verification_status"])
+        if filters.get("data_layer"):
+            where.append("d.data_layer = ?")
+            params.append(filters["data_layer"])
+
+        sql = f"""
+            SELECT d.*,
+                   c.code AS committee_code,
+                   doc.title AS document_title,
+                   doc.local_pdf_path,
+                   doc.source_url AS document_source_url,
+                   m.canonical_name AS manufacturer_canonical
+            FROM decisions d
+            LEFT JOIN committees c ON c.id = d.committee_id
+            LEFT JOIN documents doc ON doc.id = d.document_id
+            LEFT JOIN manufacturers m ON m.id = d.manufacturer_id
+            WHERE {' AND '.join(where)}
+        """
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        if not rows:
+            return []
+
+        # Attach ingredients and historical references in batch
+        ids = [int(r["id"]) for r in rows]
+        ph = ",".join("?" for _ in ids)
+
+        ing_map: dict[int, list[dict[str, Any]]] = {i: [] for i in ids}
+        ing_rows = conn.execute(
+            f"""
+            SELECT di.decision_id, i.id AS ingredient_id, i.canonical_name,
+                   i.is_salt_form, i.base_moiety_id, di.raw_mention, di.strength
+            FROM decision_ingredients di
+            JOIN ingredients i ON i.id = di.ingredient_id
+            WHERE di.decision_id IN ({ph})
+            ORDER BY i.canonical_name
+            """,
+            ids,
+        ).fetchall()
+        for ir in ing_rows:
+            ing_map[int(ir["decision_id"])].append(dict(ir))
+
+        ref_map: dict[int, list[dict[str, Any]]] = {i: [] for i in ids}
+        ref_rows = conn.execute(
+            f"""
+            SELECT * FROM decision_references
+            WHERE decision_id IN ({ph})
+            ORDER BY referenced_meeting_date DESC, id ASC
+            """,
+            ids,
+        ).fetchall()
+        for rr in ref_rows:
+            ref_map[int(rr["decision_id"])].append(dict(rr))
+
+        for r in rows:
+            did = int(r["id"])
+            r["ingredients"] = ing_map.get(did, [])
+            r["historical_references"] = ref_map.get(did, [])
+            if not r.get("original_pdf_url") and r.get("document_source_url"):
+                r["original_pdf_url"] = r["document_source_url"]
+            try:
+                r["confidence_flags"] = json.loads(r["confidence_flags"]) if r.get("confidence_flags") else []
+            except Exception:
+                r["confidence_flags"] = []
+        return rows
+
+    def _search_strict_fdc(
+        self,
+        conn: sqlite3.Connection,
+        dictionary: IngredientDictionary,
+        parsed: ParsedIngredientQuery,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+        mode: str,
+    ) -> dict[str, Any]:
+        """Mandatory strict FDC matching: EVERY requested ingredient MUST be present.
+        Never falls back to partial combinations.
+        """
+        requested = parsed.unique_resolved
+        ing_names = [r.canonical_name for r in requested]
+
+        # If ANY requested ingredient is not in the DB at all, zero indexed FDCs can contain all of them
+        if any(r.ingredient_id is None for r in requested) or not requested:
+            return self._build_response(
+                query=parsed.original_query,
+                mode=mode,
+                effective_mode="strict_fdc",
+                results=[],
+                total=0,
+                parsed=parsed,
+                sort=sort,
+                message="No matching combination records found.",
+                fdc_groups={"exact": [], "superset_plus_one": [], "superset_plus_multiple": []},
+                identified_ingredients=ing_names,
+            )
+
+        requested_ids = {int(r.ingredient_id) for r in requested if r.ingredient_id is not None}
+        req_count = len(requested_ids)
+
+        # Find all decisions that have ALL requested ingredient IDs
+        ph = ",".join("?" for _ in requested_ids)
+        candidate_rows = conn.execute(
+            f"""
+            SELECT di.decision_id, COUNT(DISTINCT di.ingredient_id) AS matched_cnt,
+                   (SELECT COUNT(DISTINCT di2.ingredient_id) FROM decision_ingredients di2 WHERE di2.decision_id = di.decision_id) AS total_ing_cnt
+            FROM decision_ingredients di
+            WHERE di.ingredient_id IN ({ph})
+            GROUP BY di.decision_id
+            HAVING matched_cnt = ?
+            """,
+            [*requested_ids, req_count],
+        ).fetchall()
+
+        if not candidate_rows:
+            return self._build_response(
+                query=parsed.original_query,
+                mode=mode,
+                effective_mode="strict_fdc",
+                results=[],
+                total=0,
+                parsed=parsed,
+                sort=sort,
+                message="No matching combination records found.",
+                fdc_groups={"exact": [], "superset_plus_one": [], "superset_plus_multiple": []},
+                identified_ingredients=ing_names,
+            )
+
+        extra_counts = {int(r["decision_id"]): int(r["total_ing_cnt"]) - req_count for r in candidate_rows}
+        all_rows = self._query_filtered_decisions(
+            conn, filters=filters, decision_ids=list(extra_counts.keys())
+        )
+
+        exact: list[dict[str, Any]] = []
+        superset_one: list[dict[str, Any]] = []
+        superset_multi: list[dict[str, Any]] = []
+
+        for row in all_rows:
+            extras = extra_counts.get(int(row["id"]), 0)
+            row["fdc_extra_ingredient_count"] = extras
+            if extras == 0:
+                row["match_category"] = "exact_fdc"
+                row["match_label"] = "Exact FDC Match"
+                exact.append(row)
+            elif extras == 1:
+                row["match_category"] = "superset_plus_one"
+                row["match_label"] = "Superset (+1 ingredient)"
+                superset_one.append(row)
+            elif extras >= 2:
+                row["match_category"] = "superset_plus_multiple"
+                row["match_label"] = f"Superset (+{extras} ingredients)"
+                superset_multi.append(row)
+
+        exact = _sort_decisions(exact, sort)
+        superset_one = _sort_decisions(superset_one, sort)
+        superset_multi = _sort_decisions(superset_multi, sort)
+
+        combined = exact + superset_one + superset_multi
+
+        if not combined:
+            msg = "No matching combination records found."
+        elif not exact and (superset_one or superset_multi):
+            msg = "No exact-combination records found. Showing larger combinations containing all requested ingredients."
+        else:
+            msg = f"Found {len(exact)} exact combination match(es) and {len(superset_one) + len(superset_multi)} superset match(es)."
+
+        return self._build_response(
+            query=parsed.original_query,
+            mode=mode,
+            effective_mode="strict_fdc",
+            results=combined[offset : offset + limit],
+            total=len(combined),
+            parsed=parsed,
+            sort=sort,
+            message=msg,
+            fdc_groups={
+                "exact": exact,
+                "superset_plus_one": superset_one,
+                "superset_plus_multiple": superset_multi,
+            },
+            identified_ingredients=ing_names,
+        )
+
+    def _search_single_ingredient(
+        self,
+        conn: sqlite3.Connection,
+        dictionary: IngredientDictionary,
+        parsed: ParsedIngredientQuery,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+        mode: str,
+    ) -> dict[str, Any]:
+        """Single-ingredient 4-category search (Section 9) with FTS fallback for general drugs/subjects."""
+        resolved = parsed.unique_resolved[0] if parsed.unique_resolved else None
+        q_norm = norm_text(parsed.original_query)
+
+        if resolved and resolved.ingredient_id is not None:
+            ing_id = int(resolved.ingredient_id)
+            canon_name = resolved.canonical_name
+            is_synonym_query = resolved.match_type in ("synonym", "spelling", "brand", "code_name")
+
+            # Fetch all decisions linked to this canonical ingredient
+            direct_ids = [
+                int(r["decision_id"])
+                for r in conn.execute(
+                    "SELECT decision_id FROM decision_ingredients WHERE ingredient_id = ?",
+                    (ing_id,),
+                ).fetchall()
+            ]
+            direct_rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=direct_ids)
+
+            # Related chemical forms (distinct salts / base moiety)
+            related_ids = dictionary.get_related_salt_ids(ing_id)
+            related_dec_ids: list[int] = []
+            if related_ids:
+                ph = ",".join("?" for _ in related_ids)
+                related_dec_ids = [
+                    int(r["decision_id"])
+                    for r in conn.execute(
+                        f"SELECT DISTINCT decision_id FROM decision_ingredients WHERE ingredient_id IN ({ph})",
+                        related_ids,
+                    ).fetchall()
+                    if int(r["decision_id"]) not in set(direct_ids)
+                ]
+            related_rows = self._query_filtered_decisions(
+                conn, filters=filters, decision_ids=related_dec_ids
+            )
+
+            # Collect synonym/alias names for detecting synonym-explicit records
+            alias_names = [
+                norm_text(r["alias_name"])
+                for r in conn.execute(
+                    """
+                    SELECT alias_name FROM ingredient_aliases
+                    WHERE ingredient_id = ? AND alias_type IN ('synonym', 'spelling', 'brand', 'code_name')
+                      AND is_validated = 1
+                    """,
+                    (ing_id,),
+                ).fetchall()
+            ]
+
+            cat1_exact_single: list[dict[str, Any]] = []
+            cat2_fdcs: list[dict[str, Any]] = []
+            cat3_synonym_matches: list[dict[str, Any]] = []
+            cat4_related_forms: list[dict[str, Any]] = []
+
+            for row in direct_rows:
+                ing_count = len(row.get("ingredients") or []) or int(row.get("ingredient_count") or 1)
+                combined_text = norm_text(
+                    f"{row.get('drug_name') or ''} {row.get('brand_name') or ''} {row.get('exact_recommendation') or ''}"
+                )
+                matched_via_alias = is_synonym_query or any(
+                    a and a in combined_text and norm_text(canon_name) not in combined_text
+                    for a in alias_names
+                )
+                if ing_count >= 2 or row.get("is_fdc"):
+                    row["match_category"] = "fdc_containing_ingredient"
+                    row["match_label"] = f"FDC containing {canon_name}"
+                    cat2_fdcs.append(row)
+                else:
+                    row["match_category"] = "exact_single_ingredient"
+                    row["match_label"] = f"Exact Single Ingredient ({canon_name})"
+                    cat1_exact_single.append(row)
+
+                if matched_via_alias:
+                    syn_copy = dict(row)
+                    syn_copy["match_category"] = "synonym_match"
+                    syn_copy["match_label"] = f"Validated Synonym Match ({parsed.original_query} -> {canon_name})"
+                    cat3_synonym_matches.append(syn_copy)
+
+            for row in related_rows:
+                row["match_category"] = "related_chemical_form"
+                row["match_label"] = "Related Chemical / Salt Form"
+                cat4_related_forms.append(row)
+
+            cat1_exact_single = _sort_decisions(cat1_exact_single, sort)
+            cat2_fdcs = _sort_decisions(cat2_fdcs, sort)
+            cat3_synonym_matches = _sort_decisions(cat3_synonym_matches, sort)
+            cat4_related_forms = _sort_decisions(cat4_related_forms, sort)
+
+            # Default ranking: 1. Exact single-ingredient -> 2. FDCs -> 3. Related forms
+            ranked = cat1_exact_single + cat2_fdcs + cat4_related_forms
+
+            # Also check FTS if zero linked ingredient rows (e.g. ingredient mentioned in DTAB narrative)
+            if not ranked:
+                fts_ids = self._fts_decision_ids(conn, parsed.original_query)
+                if canon_name.lower() != parsed.original_query.lower():
+                    fts_ids = list(dict.fromkeys(fts_ids + self._fts_decision_ids(conn, canon_name)))
+                if fts_ids:
+                    fts_rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=fts_ids)
+                    for r in fts_rows:
+                        r["match_category"] = "text_mention"
+                        r["match_label"] = "Mentioned in Regulatory Record"
+                    ranked = _sort_decisions(fts_rows, sort)
+
+            return self._build_response(
+                query=parsed.original_query,
+                mode=mode,
+                effective_mode="single_ingredient",
+                results=ranked[offset : offset + limit],
+                total=len(ranked),
+                parsed=parsed,
+                sort=sort,
+                categories={
+                    "exact_single_ingredient": cat1_exact_single,
+                    "fdcs_containing_ingredient": cat2_fdcs,
+                    "synonym_matches": cat3_synonym_matches,
+                    "related_chemical_forms": cat4_related_forms,
+                },
+                identified_ingredients=[canon_name],
+            )
+
+        # Unresolved single term -> search across drug name, manufacturer, application no, and FTS5
+        fts_ids = self._fts_decision_ids(conn, parsed.original_query)
+        like_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM decisions
+                WHERE LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(brand_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(application_number,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(exact_recommendation,'')) LIKE '%' || ? || '%'
+                """,
+                [q_norm] * 6,
+            ).fetchall()
+        ]
+        merged_ids = list(dict.fromkeys(fts_ids + like_ids))
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=merged_ids)
+        for r in rows:
+            r["match_category"] = "full_text"
+            r["match_label"] = "Regulatory Record Match"
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(
+            query=parsed.original_query,
+            mode=mode,
+            effective_mode="drug_and_text",
+            results=rows[offset : offset + limit],
+            total=len(rows),
+            parsed=parsed,
+            sort=sort,
+            identified_ingredients=[parsed.original_query],
+        )
+
+    def _search_manufacturer(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        qn = norm_text(query)
+        # Match canonical manufacturers, aliases, or raw manufacturer_name
+        mfr_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT DISTINCT m.id
+                FROM manufacturers m
+                LEFT JOIN manufacturer_aliases ma ON ma.manufacturer_id = m.id
+                WHERE LOWER(m.canonical_name) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(ma.alias_name, '')) LIKE '%' || ? || '%'
+                """,
+                (qn, qn),
+            ).fetchall()
+        ]
+        # Fuzzy fallback for manufacturer spelling variations
+        if not mfr_ids:
+            all_mfrs = conn.execute("SELECT id, canonical_name FROM manufacturers").fetchall()
+            for m in all_mfrs:
+                if fuzz.partial_ratio(qn, norm_text(m["canonical_name"])) >= 82:
+                    mfr_ids.append(int(m["id"]))
+
+        dec_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                f"""
+                SELECT id FROM decisions
+                WHERE LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || ? || '%'
+                {'OR manufacturer_id IN (' + ','.join('?' for _ in mfr_ids) + ')' if mfr_ids else ''}
+                """,
+                [qn, *mfr_ids],
+            ).fetchall()
+        ]
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=dec_ids)
+        for r in rows:
+            r["match_category"] = "manufacturer"
+            r["match_label"] = "Manufacturer Match"
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(query, "manufacturer", "manufacturer", rows[offset : offset + limit], len(rows), None, sort)
+
+    def _search_brand(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        qn = norm_text(query)
+        dec_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM decisions
+                WHERE LOWER(COALESCE(brand_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(exact_recommendation,'')) LIKE '%' || ? || '%'
+                """,
+                (qn, qn, qn),
+            ).fetchall()
+        ]
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=dec_ids)
+        for r in rows:
+            r["match_category"] = "brand"
+            r["match_label"] = "Brand Match"
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(query, "brand", "brand", rows[offset : offset + limit], len(rows), None, sort)
+
+    def _search_committee(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        qn = norm_text(query)
+        dec_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT d.id FROM decisions d
+                LEFT JOIN committees c ON c.id = d.committee_id
+                WHERE LOWER(COALESCE(d.committee_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(c.code,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(d.subdivision_name,'')) LIKE '%' || ? || '%'
+                """,
+                (qn, qn, qn),
+            ).fetchall()
+        ]
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=dec_ids)
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(query, "committee", "committee", rows[offset : offset + limit], len(rows), None, sort)
+
+    def _search_application_number(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        qn = query.strip().lower()
+        dec_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM decisions
+                WHERE LOWER(COALESCE(application_number,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(source_raw_text,'')) LIKE '%' || ? || '%'
+                """,
+                (qn, qn),
+            ).fetchall()
+        ]
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=dec_ids)
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(query, "application_number", "application_number", rows[offset : offset + limit], len(rows), None, sort)
+
+    def _search_full_text(
+        self,
+        conn: sqlite3.Connection,
+        query: str,
+        filters: dict[str, str | None],
+        sort: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        fts_ids = self._fts_decision_ids(conn, query)
+        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=fts_ids)
+        for r in rows:
+            r["match_category"] = "full_text"
+            r["match_label"] = "Full-Text Match"
+        rows = _sort_decisions(rows, sort)
+        return self._build_response(query, "full_text", "full_text", rows[offset : offset + limit], len(rows), None, sort)
+
+    def _fts_decision_ids(self, conn: sqlite3.Connection, query: str) -> list[int]:
+        fts_q = _sanitize_fts_query(query)
+        if not fts_q:
+            return []
+        try:
+            rows = conn.execute(
+                "SELECT rowid FROM decisions_fts WHERE decisions_fts MATCH ? ORDER BY bm25(decisions_fts) LIMIT 500",
+                (fts_q,),
+            ).fetchall()
+            return [int(r["rowid"]) for r in rows]
+        except sqlite3.OperationalError:
+            return []
+
+    def _build_response(
+        self,
+        query: str,
+        mode: str,
+        effective_mode: str,
+        results: list[dict[str, Any]],
+        total: int,
+        parsed: ParsedIngredientQuery | None,
+        sort: str,
+        message: str | None = None,
+        categories: dict[str, Any] | None = None,
+        fdc_groups: dict[str, Any] | None = None,
+        identified_ingredients: list[str] | None = None,
+    ) -> dict[str, Any]:
+        ext = build_external_search_links(query, identified_ingredients)
+        no_results = total == 0 and bool(query)
+        return {
+            "status": "ok",
+            "query": query,
+            "mode": mode,
+            "effective_mode": effective_mode,
+            "sort": sort,
+            "total": total,
+            "results": results,
+            "parsed_query": parsed.to_dict() if parsed else None,
+            "requires_confirmation": False,
+            "duplicate_warnings": parsed.duplicate_warnings if parsed else [],
+            "message": message or (NO_RESULT_PRIMARY_NOTICE if no_results else f"Found {total} matching record(s)."),
+            "no_result_notice": NO_RESULT_PRIMARY_NOTICE if no_results else None,
+            "no_result_disclaimer": NO_RESULT_LEGAL_DISCLAIMER if no_results else None,
+            "categories": categories or {},
+            "fdc_groups": fdc_groups or {},
+            "external_search": ext,
+        }
+
+    def autocomplete(self, prefix: str, category: str = "all", limit: int = 12) -> list[dict[str, str]]:
+        """Autocomplete strictly from actual database entries — never invents suggestions."""
+        q = (prefix or "").strip().lower()
+        if not q:
+            return []
+        suggestions: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def add(label: str, kind: str, sub: str = "") -> None:
+            key = (label.lower(), kind)
+            if key not in seen and len(suggestions) < limit:
+                seen.add(key)
+                suggestions.append({"label": label, "type": kind, "detail": sub})
+
+        with self.db.read_connection() as conn:
+            if category in ("all", "drug", "ingredient"):
+                # Prioritize drugs actually present in decisions
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT drug_name FROM decisions
+                    WHERE drug_name IS NOT NULL AND LOWER(drug_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(drug_name) LIKE ? || '%' THEN 0 ELSE 1 END, drug_name
+                    LIMIT ?
+                    """,
+                    (q, q, limit),
+                ):
+                    add(r["drug_name"], "drug", "Indexed Drug / Product")
+
+                for r in conn.execute(
+                    """
+                    SELECT canonical_name, is_salt_form FROM ingredients
+                    WHERE LOWER(canonical_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END, canonical_name
+                    LIMIT ?
+                    """,
+                    (q, q, limit),
+                ):
+                    add(
+                        r["canonical_name"],
+                        "ingredient",
+                        "Salt Form" if r["is_salt_form"] else "Canonical Ingredient",
+                    )
+
+                for r in conn.execute(
+                    """
+                    SELECT a.alias_name, a.alias_type, i.canonical_name
+                    FROM ingredient_aliases a
+                    JOIN ingredients i ON i.id = a.ingredient_id
+                    WHERE a.is_validated = 1 AND LOWER(a.alias_name) LIKE '%' || ? || '%'
+                    LIMIT ?
+                    """,
+                    (q, limit),
+                ):
+                    add(r["alias_name"], "alias", f"{r['alias_type']} -> {r['canonical_name']}")
+
+            if category in ("all", "manufacturer"):
+                for r in conn.execute(
+                    """
+                    SELECT canonical_name FROM manufacturers
+                    WHERE LOWER(canonical_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END, canonical_name
+                    LIMIT ?
+                    """,
+                    (q, q, limit),
+                ):
+                    add(r["canonical_name"], "manufacturer", "Manufacturer / Applicant")
+
+            if category in ("all", "brand"):
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT brand_name FROM decisions
+                    WHERE brand_name IS NOT NULL AND LOWER(brand_name) LIKE '%' || ? || '%'
+                    LIMIT ?
+                    """,
+                    (q, limit),
+                ):
+                    add(r["brand_name"], "brand", "Brand Name")
+
+            if category in ("all", "committee"):
+                for r in conn.execute(
+                    """
+                    SELECT name, code FROM committees
+                    WHERE LOWER(name) LIKE '%' || ? || '%' OR LOWER(code) LIKE '%' || ? || '%'
+                    LIMIT ?
+                    """,
+                    (q, q, limit),
+                ):
+                    add(r["name"], "committee", r["code"])
+
+            if category in ("all", "application_number"):
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT application_number FROM decisions
+                    WHERE application_number IS NOT NULL AND LOWER(application_number) LIKE '%' || ? || '%'
+                    LIMIT ?
+                    """,
+                    (q, limit),
+                ):
+                    add(r["application_number"], "application_number", "File / Application No.")
+
+        return suggestions
