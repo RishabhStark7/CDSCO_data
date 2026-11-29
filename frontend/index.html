@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDSCO Regulatory Intelligence Engine</title>
+  <link rel="stylesheet" href="/static/css/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">CR</div>
+        <div>
+          <div class="brand-title">CDSCO RegIntel</div>
+          <div class="brand-sub">Local Regulatory Engine</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-icon">&#9635;</span><span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="search">
+          <span class="nav-icon">&#128269;</span><span>Drug Search</span>
+        </button>
+        <button class="nav-item" data-view="manufacturers">
+          <span class="nav-icon">&#127981;</span><span>Manufacturer Search</span>
+        </button>
+        <button class="nav-item" data-view="committees">
+          <span class="nav-icon">&#127963;</span><span>Committee Explorer</span>
+        </button>
+        <button class="nav-item" data-view="timeline">
+          <span class="nav-icon">&#128337;</span><span>Regulatory Timeline</span>
+        </button>
+        <button class="nav-item" data-view="chatbot">
+          <span class="nav-icon">&#129302;</span><span>AI Chatbot</span>
+        </button>
+        <button class="nav-item" data-view="library">
+          <span class="nav-icon">&#128196;</span><span>Document Library</span>
+        </button>
+        <button class="nav-item" data-view="updates">
+          <span class="nav-icon">&#8635;</span><span>Update Centre</span>
+          <span class="nav-badge hidden" id="navPendingBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">&#9881;</span><span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="sidebarUpdatePill">
+          <span class="dot dot-idle"></span>
+          <span id="sidebarUpdateText">Local SQLite Ready</span>
+        </div>
+        <div class="sidebar-note">100% Local-First &bull; Zero Paid APIs</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn-icon mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle navigation">&#9776;</button>
+          <div>
+            <h1 class="page-title" id="pageTitle">Overview</h1>
+            <p class="page-subtitle" id="pageSubtitle">Indian CDSCO committee intelligence &amp; regulatory traceability</p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <div class="quick-search-wrap">
+            <input type="text" id="globalQuickSearch" class="quick-search-input"
+              placeholder="Quick jump: drug, FDC, manufacturer..." />
+          </div>
+          <div class="conn-badge" id="connBadge">Checking status...</div>
+          <button class="btn btn-teal btn-sm" id="topbarUpdateBtn">Check Updates</button>
+        </div>
+      </header>
+
+      <!-- Live Update Notification Banner -->
+      <div class="update-banner hidden" id="updateBanner">
+        <span id="updateBannerText"></span>
+        <button class="btn-link" id="dismissBannerBtn">Dismiss</button>
+      </div>
+
+      <!-- View Container -->
+      <main class="content" id="viewContainer">
+        <div class="loading-box">Loading local regulatory database...</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Decision Detail & Manual Correction Modal -->
+  <div class="modal-backdrop hidden" id="decisionModalBackdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header">
+        <div>
+          <h2 id="modalTitle">Regulatory Decision Detail</h2>
+          <div class="modal-sub" id="modalSubtitle"></div>
+        </div>
+        <button class="btn-icon" id="closeModalBtn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Local Scripts (Zero CDN Dependencies) -->
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/charts.js"></script>
+  <script src="/static/components/overview.js"></script>
+  <script src="/static/components/search.js"></script>
+  <script src="/static/components/manufacturers.js"></script>
+  <script src="/static/components/committees.js"></script>
+  <script src="/static/components/timeline.js"></script>
+  <script src="/static/components/chatbot.js"></script>
+  <script src="/static/components/library.js"></script>
+  <script src="/static/components/updates.js"></script>
+  <script src="/static/components/settings.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

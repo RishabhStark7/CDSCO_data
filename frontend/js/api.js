@@ -1,0 +1,64 @@
+/* API client for CDSCO Regulatory Intelligence Engine */
+
+window.CDSCOApi = (() => {
+  async function request(path, options = {}) {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const err = await res.json();
+        msg = err.detail || err.message || msg;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  function qs(params) {
+    const sp = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
+    });
+    const s = sp.toString();
+    return s ? `?${s}` : "";
+  }
+
+  return {
+    qs,
+    getOverview: () => request("/api/overview"),
+    getCharts: () => request("/api/charts"),
+    getFilterOptions: () => request("/api/filters/options"),
+    search: (params) => request(`/api/search${qs(params)}`),
+    autocomplete: (q, category = "all") => request(`/api/autocomplete${qs({ q, category })}`),
+    getDecision: (id) => request(`/api/decisions/${id}`),
+    correctDecision: (id, payload) =>
+      request(`/api/decisions/${id}/correct`, { method: "PATCH", body: JSON.stringify(payload) }),
+    verifyDecision: (id, payload) =>
+      request(`/api/decisions/${id}/verify`, { method: "POST", body: JSON.stringify(payload) }),
+    getTimeline: (params) => request(`/api/timeline${qs(params)}`),
+    getReviewQueue: (status = "pending") => request(`/api/review-queue${qs({ status })}`),
+    getDocuments: (params) => request(`/api/documents${qs(params)}`),
+    ingestOfficialUrl: (payload) =>
+      request("/api/documents/ingest-url", { method: "POST", body: JSON.stringify(payload) }),
+    ingestSamples: () => request("/api/documents/ingest-samples", { method: "POST" }),
+    getCommittees: () => request("/api/committees"),
+    getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),
+    getChatStatus: () => request("/api/chat/status"),
+    askChat: (question, confirm_normalized = false) =>
+      request("/api/chat", { method: "POST", body: JSON.stringify({ question, confirm_normalized }) }),
+    getUpdateStatus: () => request("/api/updates/status"),
+    triggerUpdate: (payload = {}) =>
+      request("/api/updates/trigger", { method: "POST", body: JSON.stringify(payload) }),
+    checkSync: () => request("/api/sync/check", { method: "POST" }),
+    getSyncHistory: () => request("/api/sync/history"),
+    publishPackage: (payload) =>
+      request("/api/sync/publish", { method: "POST", body: JSON.stringify(payload) }),
+    getSettings: () => request("/api/settings"),
+    saveSettings: (preferences) =>
+      request("/api/settings", { method: "PUT", body: JSON.stringify({ preferences }) }),
+    exportUrl: (format, params) => `/api/export/${format}${qs(params)}`,
+  };
+})();
