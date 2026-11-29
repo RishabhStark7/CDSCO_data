@@ -186,6 +186,190 @@ class UpdateWorker:
             enable_ocr=True,
         )
 
+    def start_process_discovered(
+        self,
+        committee_codes: list[str] | None = None,
+        limit: int = 50,
+    ) -> bool:
+        """Start background download & extraction of already-discovered unextracted PDFs (fast, skips HTML re-crawl)."""
+        with self._lock:
+            if self._state["status"] == "running":
+                return False
+            self._state.update(
+                {
+                    "status": "running",
+                    "stage": "processing",
+                    "message": f"Starting batch extraction of up to {limit} discovered CDSCO PDFs...",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "completed_at": None,
+                    "errors": [],
+                }
+            )
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_process_discovered_worker,
+            kwargs={"committee_codes": committee_codes, "limit": limit},
+            daemon=True,
+            name="cdsco-batch-extract-worker",
+        )
+        self._thread.start()
+        return True
+
+    def _run_process_discovered_worker(
+        self,
+        committee_codes: list[str] | None,
+        limit: int,
+    ) -> None:
+        errors: list[str] = []
+        try:
+            if not check_internet_connectivity():
+                self._set_state(
+                    status="offline",
+                    stage="offline",
+                    message="Offline mode active. Cannot download pending PDFs without internet connectivity.",
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                )
+                return
+            summary = self.process_discovered_documents(committee_codes=committee_codes, limit=limit)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            self._set_state(
+                status="completed",
+                stage="completed",
+                message=(
+                    f"Batch extraction finished: processed {summary['documents_processed']} PDF(s), "
+                    f"extracted {summary['decisions_extracted']} decision(s), "
+                    f"{summary['remaining_unextracted']} document(s) remaining."
+                ),
+                completed_at=now_iso,
+                last_successful_update=now_iso,
+                scrape_result=summary,
+                errors=errors,
+            )
+        except Exception as exc:
+            logger.exception("Batch extraction error")
+            errors.append(str(exc))
+            self._set_state(
+                status="error",
+                stage="error",
+                message=f"Batch extraction failed: {exc}",
+                completed_at=datetime.now(timezone.utc).isoformat(),
+                errors=errors,
+            )
+
+    def process_discovered_documents(
+        self,
+        committee_codes: list[str] | None = None,
+        limit: int = 50,
+        request_delay: float | None = None,
+    ) -> dict[str, Any]:
+        """Download and extract already-discovered unextracted CDSCO documents from SQLite, newest first."""
+        with self.db.read_connection() as conn:
+            prefs = {
+                r["key"]: r["value"]
+                for r in conn.execute("SELECT key, value FROM user_preferences").fetchall()
+            }
+            delay = request_delay if request_delay is not None else min(0.7, float(prefs.get("request_delay_seconds", "0.7")))
+
+            where = ["d.processing_status IN ('discovered', 'failed')", "d.source_url IS NOT NULL"]
+            params: list[Any] = []
+            if committee_codes:
+                upper_codes = [c.upper() for c in committee_codes]
+                ph = ",".join("?" for _ in upper_codes)
+                where.append(f"UPPER(c.code) IN ({ph})")
+                params.extend(upper_codes)
+
+            candidates = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT d.id AS document_id, d.stable_uid AS document_uid, d.title,
+                           c.code AS committee_code, c.name AS committee_name,
+                           s.name AS subdivision_name, d.meeting_date, d.publication_date,
+                           d.meeting_number, d.source_url, d.source_page_url
+                    FROM documents d
+                    LEFT JOIN committees c ON c.id = d.committee_id
+                    LEFT JOIN committee_subdivisions s ON s.id = d.subdivision_id
+                    WHERE {' AND '.join(where)}
+                    ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END,
+                             d.meeting_date DESC, d.id ASC
+                    LIMIT ?
+                    """,
+                    [*params, max(1, limit)],
+                ).fetchall()
+            ]
+
+        downloader = PDFDownloader(request_delay=delay)
+        processed = 0
+        extracted_decisions = 0
+        failed = 0
+
+        for idx, cand in enumerate(candidates, start=1):
+            if self._stop_event.is_set():
+                break
+            self._set_state(
+                stage="processing",
+                message=f"Downloading & extracting {cand['committee_code']} PDF {idx}/{len(candidates)}: {cand['title'][:58]}...",
+            )
+            dl = downloader.download(
+                cand["source_url"],
+                committee_code=cand["committee_code"] or "CDSCO",
+                title_hint=cand["title"] or "cdsco_doc",
+            )
+            if not dl.success or not dl.local_path:
+                failed += 1
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                        (dl.error or "Download failed", cand["document_id"]),
+                    )
+                self.repo.log_extraction_error(
+                    error_stage="download",
+                    error_message=dl.error or "Download failed",
+                    document_id=cand["document_id"],
+                    source_url=cand["source_url"],
+                )
+                continue
+
+            processed += 1
+            try:
+                res = self.ingest_local_pdf(
+                    dl.local_path,
+                    hints=cand,
+                    data_layer="local_extracted",
+                    verification_status="Pending Review",
+                    enable_ocr=True,
+                )
+                extracted_decisions += res["decisions_extracted"]
+            except Exception as exc:
+                failed += 1
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE documents SET processing_status = 'failed', error_message = ?, updated_at = datetime('now') WHERE id = ?",
+                        (str(exc), cand["document_id"]),
+                    )
+                self.repo.log_extraction_error(
+                    error_stage="decision_extract",
+                    error_message=str(exc),
+                    document_id=cand["document_id"],
+                    source_url=cand["source_url"],
+                    error_type=type(exc).__name__,
+                )
+
+        with self.db.transaction() as conn:
+            self.repo.link_historical_references(conn)
+            rem_cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM documents WHERE processing_status IN ('discovered', 'failed')"
+            ).fetchone()["c"]
+        self.db.rebuild_fts_indexes()
+
+        return {
+            "documents_attempted": len(candidates),
+            "documents_processed": processed,
+            "decisions_extracted": extracted_decisions,
+            "failed_documents": failed,
+            "remaining_unextracted": int(rem_cnt),
+        }
+
     def start_background_update(
         self,
         run_sync: bool = True,

@@ -52,6 +52,8 @@ window.CDSCOApi = (() => {
     getUpdateStatus: () => request("/api/updates/status"),
     triggerUpdate: (payload = {}) =>
       request("/api/updates/trigger", { method: "POST", body: JSON.stringify(payload) }),
+    processPending: (payload = {}) =>
+      request("/api/updates/process-pending", { method: "POST", body: JSON.stringify(payload) }),
     checkSync: () => request("/api/sync/check", { method: "POST" }),
     getSyncHistory: () => request("/api/sync/history"),
     publishPackage: (payload) =>

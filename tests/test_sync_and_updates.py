@@ -12,7 +12,7 @@ from backend.sync.manager import SyncManager
 from backend.sync.publisher import DatasetPublisher
 from backend.updates.worker import UpdateWorker
 from scraper.discovery import CDSCODiscoveryClient, DiscoveredCommittee
-from scraper.downloader import validate_official_cdsco_url
+from scraper.downloader import extract_embedded_pdf_url, validate_official_cdsco_url
 
 
 def test_publisher_and_sync_snapshot_and_incremental_updates(sample_db: DatabaseManager, tmp_path: Path):
@@ -102,6 +102,19 @@ def test_official_url_validation():
     ok2, _ = validate_official_cdsco_url("https://evil.example.com/fake_cdsco.pdf")
     assert ok1 is True
     assert ok2 is False
+
+
+def test_cdsco_iframe_wrapper_pdf_url_resolution():
+    wrapper_html = """
+    <!-- /opencms/resources/UploadCDSCOWeb/2018/UploadCommitteeFiles/Recommendations Gastroenterology and Hepatology 12.11.2026.pdf-->
+    <iframe src='/opencms/resources/UploadCDSCOWeb/2018/UploadCommitteeFiles/Recommendations Gastroenterology and Hepatology 12.11.2026.pdf' width='100%' height='100%' target='_blank'>
+    """
+    base = "https://cdsco.gov.in/opencms/opencms/system/modules/CDSCO.WEB/elements/common_download.jsp?num_id_pk=MzE3NQ=="
+    resolved = extract_embedded_pdf_url(wrapper_html, base)
+    assert resolved == (
+        "https://cdsco.gov.in/opencms/resources/UploadCDSCOWeb/2018/UploadCommitteeFiles/"
+        "Recommendations%20Gastroenterology%20and%20Hepatology%2012.11.2026.pdf"
+    )
 
 
 def test_offline_mode_graceful_handling(temp_db: DatabaseManager, monkeypatch: pytest.MonkeyPatch):

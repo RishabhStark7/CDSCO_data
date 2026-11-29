@@ -432,7 +432,7 @@ def parse_drug_cell(raw_cell: str) -> dict[str, Any]:
     remaining_lines: list[str] = []
     app_lines: list[str] = []
     app_pattern = re.compile(
-        r"^(?:File\s*(?:no\.?|number)\s*[:.]?|CT/|BIO/|FDC/|ND/|IMP/|GCT/|MA/|SND/|X-|Comp\.?\s*No\.?|Online\s+Submission|Submission\s*\(\d+\)|eoffice|12-|04-)",
+        r"^(?:File\s*(?:no\.?|number)\s*[:.]?|CT/|BIO/|FDC/|ND/|IMP/|GCT/|MA/|SND/|X-|Comp\.?\s*No\.?|Online\s+Submission|Submission\s*\(\d+\)|eoffice|12-|04-|\(?\d{2,7}\)?$)",
         flags=re.I,
     )
     in_header = True

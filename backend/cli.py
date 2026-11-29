@@ -72,6 +72,17 @@ def cmd_update(args: argparse.Namespace) -> int:
     return 0 if result.get("status") in ("completed", "offline") else 1
 
 
+def cmd_extract_pending(args: argparse.Namespace) -> int:
+    db = DatabaseManager(get_db_path())
+    db.initialize()
+    worker = UpdateWorker(db)
+    committees = [c.strip().upper() for c in args.committees.split(",")] if args.committees else None
+    summary = worker.process_discovered_documents(committee_codes=committees, limit=args.limit)
+    print("=== CDSCO Batch Extraction Summary ===")
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     db = DatabaseManager(get_db_path())
     db.initialize()
@@ -110,6 +121,11 @@ def main() -> int:
     p_upd.add_argument("--committees", type=str, default=None, help="Comma-separated committee codes e.g. SEC,DTAB,TC")
     p_upd.add_argument("--max-docs", type=int, default=25, help="Max new PDFs to download and extract")
     p_upd.set_defaults(func=cmd_update)
+
+    p_ext = sub.add_parser("extract-pending", help="Download and extract already-discovered CDSCO PDFs from SQLite")
+    p_ext.add_argument("--committees", type=str, default=None, help="Comma-separated committee codes e.g. SEC,DTAB,TC")
+    p_ext.add_argument("--limit", type=int, default=50, help="Number of discovered PDFs to download and extract")
+    p_ext.set_defaults(func=cmd_extract_pending)
 
     p_pub = sub.add_parser("publish", help="Build verified snapshot or incremental release package for GitHub Releases")
     p_pub.add_argument("--type", choices=["snapshot", "incremental"], default="snapshot")

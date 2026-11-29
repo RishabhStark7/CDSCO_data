@@ -19,7 +19,12 @@ class TriggerUpdatePayload(BaseModel):
     run_sync: bool = True
     run_scrape: bool = True
     committee_codes: list[str] | None = None
-    max_new_docs: int | None = Field(None, ge=0, le=500)
+    max_new_docs: int | None = Field(None, ge=0, le=5000)
+
+
+class ProcessPendingPayload(BaseModel):
+    committee_codes: list[str] | None = None
+    limit: int = Field(50, ge=1, le=5000)
 
 
 class PublishPayload(BaseModel):
@@ -47,6 +52,23 @@ def trigger_update(request: Request, payload: TriggerUpdatePayload):
     return {
         "started": started,
         "message": "Background update started." if started else "An update is already running.",
+        "status": request.app.state.worker.get_status(),
+    }
+
+
+@router.post("/updates/process-pending")
+def process_pending_pdfs(request: Request, payload: ProcessPendingPayload):
+    started = request.app.state.worker.start_process_discovered(
+        committee_codes=payload.committee_codes,
+        limit=payload.limit,
+    )
+    return {
+        "started": started,
+        "message": (
+            f"Started batch extraction for up to {payload.limit} discovered PDF(s)."
+            if started
+            else "An update or extraction job is already running."
+        ),
         "status": request.app.state.worker.get_status(),
     }
 

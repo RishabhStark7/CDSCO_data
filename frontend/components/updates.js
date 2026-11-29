@@ -29,7 +29,9 @@ window.UpdatesView = (() => {
             </div>
             <div class="row-wrap">
               <button class="btn btn-teal btn-sm" id="runFullUpdateBtn">Run Sync + CDSCO Update Now</button>
-              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Shared Dataset Only</button>
+              <button class="btn btn-navy btn-sm" id="extractSec50Btn">Extract Next 50 SEC PDFs</button>
+              <button class="btn btn-outline btn-sm" id="extractAll100Btn">Extract Next 100 (All Committees)</button>
+              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Shared Dataset</button>
               <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh Status</button>
             </div>
           </div>
@@ -174,6 +176,16 @@ window.UpdatesView = (() => {
 
     document.getElementById("runFullUpdateBtn").addEventListener("click", async () => {
       await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
+      window.CDSCOApp.pollUpdateStatus();
+      render(container);
+    });
+    document.getElementById("extractSec50Btn").addEventListener("click", async () => {
+      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50 });
+      window.CDSCOApp.pollUpdateStatus();
+      render(container);
+    });
+    document.getElementById("extractAll100Btn").addEventListener("click", async () => {
+      await CDSCOApi.processPending({ limit: 100 });
       window.CDSCOApp.pollUpdateStatus();
       render(container);
     });
