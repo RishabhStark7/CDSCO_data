@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Local mutable data & databases (NEVER commit)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+downloads/
+pdf_archive/
+extracted_tmp/
+tmp/
+logs/
+*.log
+
+# Personal configs, credentials & secrets
+.env
+.env.*
+*.pem
+*.key
+*token*
+*secret*
+credentials.json
+user_config.json
+
+# Release artifacts built locally
+data-releases/*.zip
+!data-releases/README.md
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
