@@ -27,7 +27,7 @@ class OllamaClient:
         self,
         base_url: str = DEFAULT_OLLAMA_BASE_URL,
         model: str = DEFAULT_OLLAMA_MODEL,
-        timeout: float = 60.0,
+        timeout: float = 90.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -87,7 +87,8 @@ class OllamaClient:
                         "stream": False,
                         "options": {
                             "temperature": 0.1,
-                            "num_ctx": 4096,
+                            "num_ctx": 3072,
+                            "num_predict": 320,
                         },
                     },
                 )

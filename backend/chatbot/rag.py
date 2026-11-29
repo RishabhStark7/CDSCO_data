@@ -462,7 +462,7 @@ class RegulatoryChatbot:
 
         if health["available"] and health["model_installed"]:
             context_blocks = []
-            for idx, r in enumerate(records[:6], start=1):
+            for idx, r in enumerate(records[:5], start=1):
                 sig = evaluate_decision_approval_signal(r)
                 sig_label = sig.get("approval_basis") or "None"
                 context_blocks.append(
@@ -474,7 +474,7 @@ class RegulatoryChatbot:
                     f"ApprovalSignal={sig_label} | "
                     f"VerifiedStatus={r.get('verified_regulatory_status')} | "
                     f"Page={r.get('source_page_number') or 'N/A'} | "
-                    f"Recommendation: {r.get('exact_recommendation', '')[:900]}"
+                    f"Recommendation: {r.get('exact_recommendation', '')[:550]}"
                 )
             prompt = (
                 f"User Question: {question}\n"
