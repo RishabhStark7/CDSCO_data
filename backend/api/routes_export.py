@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from backend.search.approval_intelligence import list_all_approval_evidence
 from backend.search.engine import RegulatorySearchEngine
 
 router = APIRouter(prefix="/api/export", tags=["export"])
@@ -185,4 +186,71 @@ def export_xlsx(
         out,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="cdsco_regulatory_export_{stamp}.xlsx"'},
+    )
+
+
+@router.get("/approved/xlsx")
+def export_approved_signals_xlsx(
+    request: Request,
+    signal: str = Query("all"),
+    q: str = Query(""),
+    committee: str | None = Query(None),
+):
+    data = list_all_approval_evidence(
+        request.app.state.db, signal_filter=signal, query=q, committee=committee, limit=5000
+    )
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Approved Signals"
+    headers = [
+        "Meeting Date",
+        "Committee",
+        "Subdivision",
+        "Drug / Product",
+        "Manufacturer",
+        "Approval Basis",
+        "Classification",
+        "Evidence Excerpt",
+        "Exact Committee Recommendation",
+        "Original CDSCO PDF URL",
+        "Page No.",
+    ]
+    ws.append(headers)
+    header_fill = PatternFill(start_color="FF6F61", end_color="FF6F61", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=10)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+
+    for r in data["results"]:
+        sig = r.get("approval_signal") or {}
+        ws.append([
+            r.get("meeting_date") or "",
+            r.get("committee_name") or "",
+            r.get("subdivision_name") or "",
+            r.get("drug_name") or "",
+            r.get("manufacturer_name") or "",
+            sig.get("approval_basis") or "",
+            r.get("decision_classification") or "",
+            sig.get("evidence_excerpt") or "",
+            r.get("exact_recommendation") or "",
+            r.get("original_pdf_url") or "",
+            r.get("source_page_number") or "",
+        ])
+
+    for col_idx, h in enumerate(headers, start=1):
+        col_letter = ws.cell(row=1, column=col_idx).column_letter
+        ws.column_dimensions[col_letter].width = 44 if h in ("Evidence Excerpt", "Exact Committee Recommendation", "Original CDSCO PDF URL") else 22
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="cdsco_approved_phase3_phase4_{stamp}.xlsx"'},
     )

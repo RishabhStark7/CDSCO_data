@@ -6,7 +6,12 @@ import re
 from typing import Any
 
 from backend.chatbot.ollama_client import OllamaClient
+from backend.config import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
 from backend.database.db import DatabaseManager
+from backend.search.approval_intelligence import (
+    evaluate_decision_approval_signal,
+    list_all_approval_evidence,
+)
 from backend.search.engine import RegulatorySearchEngine
 from backend.search.external import (
     NO_RESULT_LEGAL_DISCLAIMER,
@@ -16,12 +21,13 @@ from backend.search.external import (
 
 SYSTEM_PROMPT = """You are a pharmaceutical regulatory intelligence assistant for Indian CDSCO committee records.
 STRICT RULES:
-1. Answer ONLY using the provided verified database records below. NEVER invent drugs, dates, meetings, or approvals.
-2. A committee recommendation (SEC, DTAB, DCC, Technical Committee, Apex) NEVER alone establishes final CDSCO legal approval.
-3. A committee recommendation for prohibition NEVER alone establishes a legally effective government ban unless an independent Gazette notification is verified.
-4. For multi-ingredient queries, NEVER discuss partial combinations as matching results.
-5. Cite the committee, meeting date, agenda/serial number, and source PDF reference for every claim.
-6. Keep answers concise, structured, and legally precise."""
+1. Answer ONLY using the provided verified database records below. NEVER invent drugs, dates, meetings, manufacturers, or approvals.
+2. APPROVAL INTELLIGENCE RULE: If the assessed status shows an independently verified Gazette/CDSCO approval OR a positive Phase IV / Post-Marketing Surveillance (PMS) study approval/recommendation OR a Phase III cleared / Phase III waiver granted / manufacture-or-import-and-market recommendation, explicitly state that the drug is treated as APPROVED on that basis, cite the exact meeting date, committee, manufacturer, and evidence excerpt, while transparently noting if formal Gazette notification is not separately verified.
+3. Other committee recommendations (e.g. Phase I/II trials, deferred, additional data requested, or rejected waivers) NEVER establish approval.
+4. A committee recommendation for prohibition NEVER alone establishes a legally effective government ban unless an independent Gazette notification is verified.
+5. For multi-ingredient queries, NEVER discuss partial combinations as matching results.
+6. Always cite the committee, meeting date, manufacturer (if present), agenda/serial number, and source PDF reference for every claim.
+7. Keep answers concise, structured, and legally precise."""
 
 
 def _interpret_question(question: str) -> dict[str, Any]:
@@ -49,7 +55,9 @@ def _interpret_question(question: str) -> dict[str, Any]:
     classification_filter = None
     fdc_only = False
 
-    if re.search(r"\b(?:is|are|has|was)\b.+\bapproved\b|approval\s+status", low):
+    if re.search(r"\b(?:list|show|all|which)\b.*\b(?:phase\s*(?:4|iv|3|iii)|pms|post[\s\-]*market|approved\s+drugs)\b", low):
+        intent = "approved_list"
+    elif re.search(r"\b(?:is|are|has|was)\b.+\bapproved\b|approval\s+status", low):
         intent = "approval_check"
     elif re.search(r"\bwhich\s+drugs?\b.+\bprohibit|\bprohibit(?:ed|ion)\b.+\bdrugs?\b|recommended\s+for\s+prohibition", low):
         intent = "prohibition_list"
@@ -142,7 +150,7 @@ def _interpret_question(question: str) -> dict[str, Any]:
 
 
 def assess_regulatory_status(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Classify overall verified regulatory status strictly following Section 13 safeguards."""
+    """Classify overall regulatory status including Phase IV / PMS and Phase III Cleared evidence."""
     if not records:
         return {
             "status_category": "Final status unknown",
@@ -150,7 +158,7 @@ def assess_regulatory_status(records: list[dict[str, Any]]) -> dict[str, Any]:
             "is_final_verified": False,
         }
 
-    # Check if ANY record has an independently verified final regulatory action
+    # 1. Independently verified final regulatory action
     for r in records:
         if r.get("final_regulatory_action") and r.get("verification_status") == "Verified":
             return {
@@ -159,7 +167,29 @@ def assess_regulatory_status(records: list[dict[str, Any]]) -> dict[str, Any]:
                 "is_final_verified": True,
             }
 
-    # Otherwise examine newest committee recommendation classification
+    # 2. Check Phase IV / Post-Marketing Surveillance or Phase III Cleared / Marketing Recommended signals
+    approved_evidences: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for r in records:
+        sig = evaluate_decision_approval_signal(r)
+        if sig["is_inferred_approved"]:
+            approved_evidences.append((r, sig))
+
+    if approved_evidences:
+        top_rec, top_sig = approved_evidences[0]
+        basis = top_sig["approval_basis"] or "Approved (Phase IV / PMS / Phase III Cleared)"
+        return {
+            "status_category": basis,
+            "summary": (
+                f"Treated as approved based on {len(approved_evidences)} CDSCO committee record(s) showing "
+                f"{basis} (latest: {top_rec.get('committee_name')} on {top_rec.get('meeting_date') or 'N/A'}). "
+                f"Evidence: {top_sig.get('evidence_excerpt') or ''}"
+            ),
+            "is_final_verified": False,
+            "is_inferred_approved": True,
+            "approval_evidence_count": len(approved_evidences),
+        }
+
+    # 3. Otherwise examine newest committee recommendation classification
     classifications = [r.get("decision_classification") or "Unclear" for r in records]
     latest_cls = classifications[0]
 
@@ -227,8 +257,8 @@ class RegulatoryChatbot:
                 for r in conn.execute("SELECT key, value FROM user_preferences").fetchall()
             }
         return OllamaClient(
-            base_url=prefs.get("ollama_base_url", "http://127.0.0.1:11434"),
-            model=prefs.get("ollama_model", "llama3.1:8b"),
+            base_url=prefs.get("ollama_base_url", DEFAULT_OLLAMA_BASE_URL),
+            model=prefs.get("ollama_model", DEFAULT_OLLAMA_MODEL),
         )
 
     def get_status(self) -> dict[str, Any]:
@@ -238,6 +268,82 @@ class RegulatoryChatbot:
         """Answer a regulatory question using deterministic retrieval + optional local LLM synthesis."""
         interp = _interpret_question(question)
         subject = interp["subject_query"]
+
+        # Special intent: list all Phase IV / PMS / Phase III cleared approved drugs across all documents
+        if interp["intent"] == "approved_list":
+            low_q = question.lower()
+            sig_flt = "all"
+            if ("phase 4" in low_q or "phase iv" in low_q or "pms" in low_q or "post" in low_q) and not ("phase 3" in low_q or "phase iii" in low_q):
+                sig_flt = "phase4_pms"
+            elif ("phase 3" in low_q or "phase iii" in low_q) and not ("phase 4" in low_q or "phase iv" in low_q or "pms" in low_q):
+                sig_flt = "phase3_cleared"
+            # Strip generic phase/approval phrasing so only a genuine drug/keyword filter remains
+            residual = re.sub(
+                r"\b(?:phase|iv|iii|4|3|pms|post[\s\-]*market(?:ing)?|surveillance|cleared|clear|approved|approval|drugs?|products?|list|show|all|or|and|for|in|with|clinical|trials?|stud(?:y|ies)|marketing|recommended|sec|dtab|dcc|docs?|documents?)\b",
+                " ",
+                subject,
+                flags=re.I,
+            )
+            residual = " ".join(residual.split()).strip(" ?.,'\"-")
+            ev_data = list_all_approval_evidence(
+                self.db,
+                signal_filter=sig_flt,
+                query=residual,
+                committee=interp["committee"],
+                limit=50,
+            )
+            records = ev_data["results"]
+            status_info = {
+                "status_category": f"{ev_data['total']} Approved Signal Records ({ev_data['unique_drugs']} Drugs)",
+                "summary": (
+                    f"Found {ev_data['total']} records across {ev_data['unique_documents']} CDSCO PDFs "
+                    f"({ev_data['phase4_pms_count']} Phase IV / PMS; {ev_data['phase3_cleared_count']} Phase III Cleared / Marketing Recommended)."
+                ),
+                "is_final_verified": False,
+                "is_inferred_approved": True,
+            }
+            citations = [
+                {
+                    "decision_id": r["id"],
+                    "stable_uid": r["stable_uid"],
+                    "meeting_date": r.get("meeting_date"),
+                    "committee": r.get("committee_name"),
+                    "subdivision": r.get("subdivision_name"),
+                    "agenda_number": r.get("agenda_number"),
+                    "drug_name": r.get("drug_name"),
+                    "manufacturer": r.get("manufacturer_name"),
+                    "decision_classification": r["approval_signal"]["approval_basis"],
+                    "recommendation_summary": r["approval_signal"]["evidence_excerpt"],
+                    "verified_regulatory_status": r.get("verified_regulatory_status"),
+                    "original_pdf_url": r.get("original_pdf_url"),
+                    "source_page_number": r.get("source_page_number"),
+                }
+                for r in records[:15]
+            ]
+            lines = [
+                f"**{status_info['summary']}**",
+                "",
+                "**Top Matching Drugs (newest first — see Drug Search → Approved Signals for full list & Excel export):**",
+            ]
+            for idx, r in enumerate(records[:15], start=1):
+                sig = r["approval_signal"]
+                lines.append(
+                    f"{idx}. **{r.get('drug_name') or 'Product'}** ({r.get('manufacturer_name') or '—'}) | "
+                    f"{r.get('committee_code') or r.get('committee_name')} | {r.get('meeting_date') or '—'} | "
+                    f"**{sig['approval_basis']}**"
+                )
+            return {
+                "question": question,
+                "answer": "\n".join(lines),
+                "interpretation": interp,
+                "regulatory_status": status_info,
+                "citations": citations,
+                "records_found": ev_data["total"],
+                "requires_confirmation": False,
+                "external_search": build_external_search_links(question),
+                "llm_used": False,
+                "ollama_status": self.get_status(),
+            }
 
         # Step 1: Deterministic retrieval via RegulatorySearchEngine (NEVER bypasses strict FDC!)
         search_res = self.search_engine.search(
@@ -357,12 +463,15 @@ class RegulatoryChatbot:
         if health["available"] and health["model_installed"]:
             context_blocks = []
             for idx, r in enumerate(records[:6], start=1):
+                sig = evaluate_decision_approval_signal(r)
+                sig_label = sig.get("approval_basis") or "None"
                 context_blocks.append(
                     f"[Record {idx}] UID={r['stable_uid']} | Date={r.get('meeting_date') or 'Unknown'} | "
                     f"Committee={r.get('committee_name')} ({r.get('subdivision_name') or 'General'}) | "
                     f"Agenda={r.get('agenda_number') or 'N/A'} | Drug={r.get('drug_name') or 'N/A'} | "
                     f"FDC={r.get('fdc_composition') or 'No'} | Manufacturer={r.get('manufacturer_name') or 'N/A'} | "
                     f"Classification={r.get('decision_classification')} | "
+                    f"ApprovalSignal={sig_label} | "
                     f"VerifiedStatus={r.get('verified_regulatory_status')} | "
                     f"Page={r.get('source_page_number') or 'N/A'} | "
                     f"Recommendation: {r.get('exact_recommendation', '')[:900]}"
@@ -370,12 +479,16 @@ class RegulatoryChatbot:
             prompt = (
                 f"User Question: {question}\n"
                 f"Assessed Regulatory Status Category: {status_info['status_category']}\n"
-                f"Safeguard Note: {status_info['summary']}\n\n"
+                f"Assessment Summary: {status_info['summary']}\n\n"
                 f"RETRIEVED DATABASE RECORDS:\n" + "\n\n".join(context_blocks) + "\n\n"
                 "Provide a concise, strictly grounded answer citing record numbers, meeting dates, committees, "
-                "and explicitly preserving the distinction between committee recommendation and final regulatory approval/prohibition."
+                "and manufacturers, following the Assessed Regulatory Status Category and Approval Intelligence Rule."
             )
-            ok, llm_text = ollama.generate(prompt=prompt, system_prompt=SYSTEM_PROMPT)
+            ok, llm_text = ollama.generate(
+                prompt=prompt,
+                system_prompt=SYSTEM_PROMPT,
+                model=health.get("configured_model"),
+            )
             if ok and llm_text:
                 final_answer = llm_text
                 llm_used = True

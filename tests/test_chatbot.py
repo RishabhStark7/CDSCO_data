@@ -52,3 +52,98 @@ def test_chatbot_manufacturer_query(sample_db: DatabaseManager):
     res = bot.ask("Which manufacturers submitted proposals involving Marstacimab?")
     assert res["records_found"] == 1
     assert "Pfizer" in res["answer"]
+
+
+def test_phase4_pms_and_phase3_cleared_approval_intelligence(temp_db: DatabaseManager):
+    """Verify Phase IV / PMS and Phase III cleared records are treated as approved, while rejected waivers are NOT."""
+    from backend.database.repository import RegulatoryRepository
+    from backend.search.approval_intelligence import list_all_approval_evidence
+
+    repo = RegulatoryRepository(temp_db)
+    with temp_db.transaction() as conn:
+        doc_id, doc_uid, _ = repo.upsert_document(
+            conn,
+            {
+                "title": "SEC Evaluation 2026",
+                "committee_code": "SEC",
+                "meeting_date": "2026-10-15",
+                "source_url": "https://cdsco.gov.in/test/sec_p4.pdf",
+                "processing_status": "extracted",
+            },
+        )
+        # 1. Phase IV / PMS approved -> Treated as Approved
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-10-15",
+                "agenda_number": "1",
+                "drug_name": "Vonoprazan",
+                "ingredients": ["Vonoprazan"],
+                "manufacturer_name": "M/s. Logos Pharma",
+                "exact_recommendation": "After detailed deliberation, the committee recommended grant of permission to conduct Phase IV Post Marketing Surveillance (PMS) study.",
+                "decision_classification": "Permission Recommended",
+                "original_pdf_url": "https://cdsco.gov.in/test/sec_p4.pdf",
+            },
+        )
+        # 2. Phase III cleared & manufacture/market recommended -> Treated as Approved
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-10-15",
+                "agenda_number": "2",
+                "drug_name": "Apalutamide",
+                "ingredients": ["Apalutamide"],
+                "manufacturer_name": "M/s. MSN Laboratories",
+                "exact_recommendation": "The firm presented Phase III clinical trial report. After detailed deliberation, the committee recommended for grant of permission to manufacture and market the drug.",
+                "decision_classification": "Permission Recommended",
+                "original_pdf_url": "https://cdsco.gov.in/test/sec_p4.pdf",
+            },
+        )
+        # 3. Rejected Phase III waiver -> MUST NOT be treated as approved!
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-10-15",
+                "agenda_number": "3",
+                "drug_name": "RejectedDrugX",
+                "ingredients": ["RejectedDrugX"],
+                "manufacturer_name": "M/s. Example Pharma",
+                "exact_recommendation": "The firm requested Phase III clinical trial waiver. After detailed deliberation, the committee did not recommend grant of Phase III waiver.",
+                "decision_classification": "Not Recommended",
+                "original_pdf_url": "https://cdsco.gov.in/test/sec_p4.pdf",
+            },
+        )
+
+    ev = list_all_approval_evidence(temp_db)
+    names = {r["drug_name"] for r in ev["results"]}
+    assert "Vonoprazan" in names
+    assert "Apalutamide" in names
+    assert "RejectedDrugX" not in names
+
+    bot = RegulatoryChatbot(temp_db)
+    r_vono = bot.ask("Is Vonoprazan approved?")
+    assert "Phase IV" in r_vono["regulatory_status"]["status_category"]
+    assert r_vono["regulatory_status"]["is_inferred_approved"] is True
+
+    r_apa = bot.ask("Is Apalutamide approved?")
+    assert "Phase III Cleared" in r_apa["regulatory_status"]["status_category"]
+    assert r_apa["regulatory_status"]["is_inferred_approved"] is True
+
+    r_rej = bot.ask("Is RejectedDrugX approved?")
+    assert r_rej["regulatory_status"]["status_category"] == "Not recommended"
+
+    r_list = bot.ask("List all drugs approved for Phase 4 PMS or Phase 3 cleared")
+    assert r_list["records_found"] == 2
+

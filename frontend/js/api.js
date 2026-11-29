@@ -49,6 +49,7 @@ window.CDSCOApi = (() => {
     getCommittees: () => request("/api/committees"),
     getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),
     getDrugs: (params = {}) => request(`/api/drugs${qs(params)}`),
+    getApprovedSignals: (params = {}) => request(`/api/approvals/inferred${qs(params)}`),
     getChatStatus: () => request("/api/chat/status"),
     askChat: (question, confirm_normalized = false) =>
       request("/api/chat", { method: "POST", body: JSON.stringify({ question, confirm_normalized }) }),

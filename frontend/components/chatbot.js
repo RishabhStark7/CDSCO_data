@@ -5,11 +5,11 @@ window.ChatbotView = (() => {
   const history = [];
 
   const SAMPLES = [
+    "List all drugs approved for Phase 4 PMS or Phase 3 cleared",
+    "Is Vonoprazan approved?",
     "Is tadalafil + paracetamol approved?",
     "What did SEC recommend for Siponimod?",
     "Which drugs were recommended for prohibition?",
-    "Show DTAB discussions involving nicotine.",
-    "What did Technical Committee recommend for LOMACART?",
   ];
 
   function formatBotHtml(text) {
@@ -72,7 +72,7 @@ window.ChatbotView = (() => {
           }
           const d = m.data;
           const st = d.regulatory_status || {};
-          const stBadge = st.is_final_verified
+          const stBadge = st.is_final_verified || st.is_inferred_approved
             ? "badge-green"
             : (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
             ? "badge-rose"

@@ -335,9 +335,15 @@ window.CDSCOApp = (() => {
             ? `<div style="margin-top:6px;"><button class="btn btn-teal btn-xs" data-dr-conf="${idx}">Confirm: ${esc(d.normalized_interpretation)}</button></div>`
             : "";
 
+          const stBadge = st.is_final_verified || st.is_inferred_approved
+            ? "badge-green"
+            : (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
+            ? "badge-rose"
+            : "badge-amber";
+
           return `
             <div class="chat-bubble bot text-xs" style="padding:10px 12px;">
-              <div style="margin-bottom:5px;"><span class="badge badge-amber">${esc(st.status_category || "Status")}</span></div>
+              <div style="margin-bottom:5px;"><span class="badge ${stBadge}">${esc(st.status_category || "Status")}</span></div>
               <div>${fmt(d.answer)}</div>
               ${confBtn}${cites}${extHtml}
             </div>`;

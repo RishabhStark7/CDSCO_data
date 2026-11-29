@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request
 
+from backend.search.approval_intelligence import list_all_approval_evidence
+
 router = APIRouter(prefix="/api", tags=["analytics"])
 
 
@@ -295,3 +297,23 @@ def list_all_drugs(
         "returned": len(rows),
         "drugs": [dict(r) for r in rows],
     }
+
+
+@router.get("/approvals/inferred")
+def list_inferred_approvals(
+    request: Request,
+    signal: str = Query("all", description="all|phase4_pms|phase3_cleared"),
+    q: str = Query(""),
+    committee: str | None = Query(None),
+    sort: str = Query("newest"),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """List all indexed CDSCO records with Phase IV / PMS or Phase III Cleared approval evidence."""
+    return list_all_approval_evidence(
+        request.app.state.db,
+        signal_filter=signal,
+        query=q,
+        committee=committee,
+        sort=sort,
+        limit=limit,
+    )

@@ -102,7 +102,10 @@ window.SearchView = (() => {
                 </td>
                 <td>${esc(r.manufacturer_name || "—")}</td>
                 <td style="max-width:340px;">${esc((r.recommendation_summary || r.exact_recommendation || "").slice(0, 190))}</td>
-                <td><span class="badge ${classBadge(r.decision_classification)}">${esc(r.decision_classification)}</span></td>
+                <td>
+                  <span class="badge ${classBadge(r.decision_classification)}">${esc(r.decision_classification)}</span>
+                  ${r.approval_signal && r.approval_signal.is_inferred_approved ? `<div style="margin-top:4px;"><span class="badge badge-green">${esc(r.approval_signal.approval_basis)}</span></div>` : ""}
+                </td>
                 <td style="white-space:nowrap;">
                   ${
                     r.original_pdf_url
@@ -423,24 +426,37 @@ window.SearchView = (() => {
           </div>
         </div>
 
-        <!-- Featured All Indexed Drugs Directory (A-Z) -->
+        <!-- Featured All Indexed Drugs Directory + Approved Signals (Phase IV / PMS / Phase III Cleared) -->
         <div class="card">
           <div class="card-title">
             <div class="row-wrap">
-              <span>All Listed Drugs</span>
-              <span class="badge badge-teal" id="allDrugsCountBadge">...</span>
+              <button class="pill active" id="tabAllDrugs">All Listed Drugs <span id="allDrugsCountBadge"></span></button>
+              <button class="pill" id="tabApprovedSignals">Approved (Phase IV / PMS / Phase III Cleared) <span id="approvedCountBadge"></span></button>
             </div>
             <div class="row-wrap">
               <input type="text" id="dirFilterInput" class="input" style="width:200px;height:32px;font-size:13px;"
-                value="${esc(state.drugDirectoryFilter)}" placeholder="Filter drug list..." />
+                value="${esc(state.drugDirectoryFilter)}" placeholder="Filter list..." />
               <button class="btn btn-outline btn-sm" id="toggleDirBtn">${state.showDirectory ? "Hide" : "Show"}</button>
             </div>
           </div>
           <div id="dirWrap" class="${state.showDirectory ? "" : "hidden"}">
-            <div class="az-bar" id="azBar">
-              ${letters.map((l) => `<button class="az-btn ${state.drugDirectoryLetter === l ? "active" : ""}" data-az="${l}">${l || "All"}</button>`).join("")}
+            <div id="allDrugsPane">
+              <div class="az-bar" id="azBar">
+                ${letters.map((l) => `<button class="az-btn ${state.drugDirectoryLetter === l ? "active" : ""}" data-az="${l}">${l || "All"}</button>`).join("")}
+              </div>
+              <div id="allDrugsBody"></div>
             </div>
-            <div id="allDrugsBody"></div>
+            <div id="approvedSignalsPane" class="hidden">
+              <div class="row-wrap" style="justify-content:space-between;margin-bottom:12px;">
+                <div class="row-wrap" id="approvedSignalFilters">
+                  <button class="pill active" data-sig="all">All Signals</button>
+                  <button class="pill" data-sig="phase4_pms">Phase IV / PMS</button>
+                  <button class="pill" data-sig="phase3_cleared">Phase III Cleared / Marketing</button>
+                </div>
+                <a class="btn btn-outline btn-xs" id="exportApprovedXlsx" href="/api/export/approved/xlsx">Export Approved Excel</a>
+              </div>
+              <div id="approvedSignalsBody"></div>
+            </div>
           </div>
         </div>
 
@@ -454,8 +470,92 @@ window.SearchView = (() => {
     const resultsEl = document.getElementById("searchResultsArea");
     const dirBody = document.getElementById("allDrugsBody");
     const dirCount = document.getElementById("allDrugsCountBadge");
+    const appCount = document.getElementById("approvedCountBadge");
+    const appBody = document.getElementById("approvedSignalsBody");
+    const allDrugsPane = document.getElementById("allDrugsPane");
+    const approvedPane = document.getElementById("approvedSignalsPane");
+    const tabAllDrugs = document.getElementById("tabAllDrugs");
+    const tabApproved = document.getElementById("tabApprovedSignals");
     const dirWrap = document.getElementById("dirWrap");
     const dirInput = document.getElementById("dirFilterInput");
+    let activeDirTab = "drugs";
+    let activeSigFilter = "all";
+
+    async function loadApprovedSignals() {
+      appBody.innerHTML = `<div class="muted text-sm" style="padding:16px 0;">Scanning all indexed documents for Phase IV / PMS &amp; Phase III cleared approvals...</div>`;
+      try {
+        const data = await CDSCOApi.getApprovedSignals({
+          signal: activeSigFilter,
+          q: state.drugDirectoryFilter,
+          limit: 300,
+        });
+        if (appCount) appCount.textContent = `(${data.total})`;
+        const expLink = document.getElementById("exportApprovedXlsx");
+        if (expLink) expLink.href = `/api/export/approved/xlsx${CDSCOApi.qs({ signal: activeSigFilter, q: state.drugDirectoryFilter })}`;
+        if (!data.results.length) {
+          appBody.innerHTML = `<div class="muted text-sm" style="padding:16px 0;">No matching Phase IV / PMS or Phase III cleared records found.</div>`;
+          return;
+        }
+        appBody.innerHTML = `
+          <div class="text-xs muted" style="margin-bottom:8px;">
+            Showing <strong>${data.results.length}</strong> of <strong>${data.total}</strong> records across <strong>${data.unique_documents}</strong> CDSCO PDFs (${data.unique_drugs} drugs &bull; ${data.phase4_pms_count} Phase IV/PMS &bull; ${data.phase3_cleared_count} Phase III Cleared).
+          </div>
+          <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+            <table class="data-table">
+              <thead>
+                <tr><th>Date</th><th>Drug / Product</th><th>Manufacturer</th><th>Approval Basis</th><th>Evidence</th><th>PDF</th></tr>
+              </thead>
+              <tbody>
+                ${data.results
+                  .map(
+                    (r) => `
+                  <tr class="clickable-row" data-app-dec="${r.id}">
+                    <td style="white-space:nowrap;"><strong>${esc(r.meeting_date || "—")}</strong><div class="text-xs muted">${esc(r.committee_code || "")}</div></td>
+                    <td><strong>${esc(r.drug_name || "Product")}</strong></td>
+                    <td class="text-xs">${esc(r.manufacturer_name || "—")}</td>
+                    <td><span class="badge badge-green">${esc(r.approval_signal.approval_basis)}</span></td>
+                    <td class="text-xs" style="max-width:300px;">${esc((r.approval_signal.evidence_excerpt || "").slice(0, 160))}</td>
+                    <td style="white-space:nowrap;">
+                      ${r.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(r.original_pdf_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">PDF</a>` : "—"}
+                    </td>
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+        appBody.querySelectorAll("[data-app-dec]").forEach((tr) => {
+          tr.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(tr.getAttribute("data-app-dec"))));
+        });
+      } catch (err) {
+        appBody.innerHTML = `<div class="alert alert-danger text-sm">${esc(err.message)}</div>`;
+      }
+    }
+
+    tabAllDrugs.addEventListener("click", () => {
+      activeDirTab = "drugs";
+      tabAllDrugs.classList.add("active");
+      tabApproved.classList.remove("active");
+      allDrugsPane.classList.remove("hidden");
+      approvedPane.classList.add("hidden");
+    });
+    tabApproved.addEventListener("click", () => {
+      activeDirTab = "approved";
+      tabApproved.classList.add("active");
+      tabAllDrugs.classList.remove("active");
+      approvedPane.classList.remove("hidden");
+      allDrugsPane.classList.add("hidden");
+      loadApprovedSignals();
+    });
+    document.querySelectorAll("#approvedSignalFilters button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeSigFilter = btn.getAttribute("data-sig");
+        document.querySelectorAll("#approvedSignalFilters button").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        loadApprovedSignals();
+      });
+    });
 
     const syncFiltersAndSearch = () => {
       state.q = inputEl.value.trim();
@@ -500,7 +600,8 @@ window.SearchView = (() => {
       clearTimeout(dirTimer);
       dirTimer = setTimeout(() => {
         state.drugDirectoryFilter = dirInput.value.trim();
-        loadAllDrugsDirectory(dirBody, dirCount, pickDrugFromDirectory);
+        if (activeDirTab === "approved") loadApprovedSignals();
+        else loadAllDrugsDirectory(dirBody, dirCount, pickDrugFromDirectory);
       }, 180);
     });
 
@@ -559,6 +660,7 @@ window.SearchView = (() => {
 
     await Promise.all([
       loadAllDrugsDirectory(dirBody, dirCount, pickDrugFromDirectory),
+      CDSCOApi.getApprovedSignals({ limit: 1 }).then((d) => { if (appCount) appCount.textContent = `(${d.total})`; }).catch(() => {}),
       runSearch(resultsEl),
     ]);
   }

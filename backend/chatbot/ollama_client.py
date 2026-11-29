@@ -15,7 +15,7 @@ OLLAMA_INSTALL_INSTRUCTIONS = (
     "Ollama is optional and currently not running. Deterministic regulatory search and grounded "
     "database summaries remain fully operational. To enable local AI synthesis: "
     "1) Install Ollama for Windows from https://ollama.com/download, "
-    "2) Run `ollama pull llama3.1:8b` (or any free local model such as `qwen2.5:7b` or `mistral`), "
+    "2) Run `ollama pull qwen2.5:3b` (or any free local model such as `llama3.1:8b` or `mistral`), "
     "3) Start Ollama (`ollama serve`), and configure your preferred model in Settings."
 )
 
@@ -27,7 +27,7 @@ class OllamaClient:
         self,
         base_url: str = DEFAULT_OLLAMA_BASE_URL,
         model: str = DEFAULT_OLLAMA_MODEL,
-        timeout: float = 45.0,
+        timeout: float = 60.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -41,18 +41,20 @@ class OllamaClient:
                 if resp.status_code == 200:
                     data = resp.json()
                     models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
-                    model_ready = any(
+                    exact_ready = any(
                         m == self.model or m.split(":")[0] == self.model.split(":")[0]
                         for m in models
                     )
+                    effective_model = self.model if exact_ready else (models[0] if models else self.model)
+                    model_ready = bool(exact_ready or models)
                     return {
                         "available": True,
                         "base_url": self.base_url,
-                        "configured_model": self.model,
+                        "configured_model": effective_model,
                         "model_installed": model_ready,
                         "installed_models": models,
                         "message": (
-                            f"Ollama connected ({self.model} ready)."
+                            f"Ollama connected ({effective_model} ready)."
                             if model_ready
                             else f"Ollama connected, but model '{self.model}' is not pulled yet. Run `ollama pull {self.model}`."
                         ),
