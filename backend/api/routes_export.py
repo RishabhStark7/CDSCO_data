@@ -1,0 +1,188 @@
+"""Excel (openpyxl) and CSV (pandas) export endpoints preserving exact recommendations and PDF URLs."""
+
+from __future__ import annotations
+
+import io
+from datetime import datetime
+from typing import Any
+
+import pandas as pd
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import StreamingResponse
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+
+from backend.search.engine import RegulatorySearchEngine
+
+router = APIRouter(prefix="/api/export", tags=["export"])
+
+EXPORT_COLUMNS: list[tuple[str, str]] = [
+    ("stable_uid", "Decision ID"),
+    ("meeting_date", "Meeting Date"),
+    ("publication_date", "Publication Date"),
+    ("committee_name", "Committee"),
+    ("subdivision_name", "SEC Subdivision"),
+    ("meeting_number", "Meeting No."),
+    ("agenda_number", "Agenda / S.No."),
+    ("cdsco_division", "CDSCO Division"),
+    ("application_number", "Application / File No."),
+    ("drug_name", "Drug / Product"),
+    ("active_ingredients_text", "Active Ingredients"),
+    ("fdc_composition", "FDC Composition"),
+    ("brand_name", "Brand Name"),
+    ("manufacturer_name", "Manufacturer / Applicant"),
+    ("strength", "Strength"),
+    ("dosage_form", "Dosage Form"),
+    ("route", "Route"),
+    ("proposal_type", "Proposal Type"),
+    ("proposal_description", "Proposal Description"),
+    ("decision_classification", "Decision Classification"),
+    ("recommendation_summary", "Recommendation Summary"),
+    ("exact_recommendation", "Exact Committee Recommendation"),
+    ("conditions", "Conditions"),
+    ("final_regulatory_action", "Final Regulatory Action"),
+    ("verified_regulatory_status", "Verified Regulatory Status"),
+    ("supporting_evidence", "Supporting Evidence"),
+    ("original_pdf_url", "Original CDSCO PDF URL"),
+    ("source_page_number", "Source Page No."),
+    ("extraction_confidence", "Extraction Confidence"),
+    ("verification_status", "Verification Status"),
+    ("data_layer", "Data Layer"),
+]
+
+
+def _fetch_export_rows(
+    request: Request,
+    q: str,
+    mode: str,
+    committee: str | None,
+    subdivision: str | None,
+    manufacturer: str | None,
+    date_from: str | None,
+    date_to: str | None,
+    classification: str | None,
+    sort: str,
+    confirm_normalized: bool,
+) -> list[dict[str, Any]]:
+    engine = RegulatorySearchEngine(request.app.state.db)
+    res = engine.search(
+        query=q,
+        mode=mode,
+        committee=committee,
+        subdivision=subdivision,
+        manufacturer=manufacturer,
+        date_from=date_from,
+        date_to=date_to,
+        classification=classification,
+        sort=sort,
+        confirm_normalized=confirm_normalized,
+        limit=10000,
+        offset=0,
+    )
+    rows: list[dict[str, Any]] = []
+    for item in res.get("results", []):
+        rows.append({label: item.get(key) for key, label in EXPORT_COLUMNS})
+    return rows
+
+
+@router.get("/csv")
+def export_csv(
+    request: Request,
+    q: str = Query(""),
+    mode: str = Query("auto"),
+    committee: str | None = Query(None),
+    subdivision: str | None = Query(None),
+    manufacturer: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    classification: str | None = Query(None),
+    sort: str = Query("newest"),
+    confirm_normalized: bool = Query(False),
+):
+    rows = _fetch_export_rows(
+        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, sort, confirm_normalized
+    )
+    df = pd.DataFrame(rows, columns=[label for _, label in EXPORT_COLUMNS])
+    buf = io.StringIO()
+    df.to_csv(buf, index=False)
+    # UTF-8 with BOM ensures clean rendering in Windows Excel
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        io.BytesIO(csv_bytes),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="cdsco_regulatory_export_{stamp}.csv"'},
+    )
+
+
+@router.get("/xlsx")
+def export_xlsx(
+    request: Request,
+    q: str = Query(""),
+    mode: str = Query("auto"),
+    committee: str | None = Query(None),
+    subdivision: str | None = Query(None),
+    manufacturer: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    classification: str | None = Query(None),
+    sort: str = Query("newest"),
+    confirm_normalized: bool = Query(False),
+):
+    rows = _fetch_export_rows(
+        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, sort, confirm_normalized
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "CDSCO Decisions"
+
+    headers = [label for _, label in EXPORT_COLUMNS]
+    ws.append(headers)
+
+    header_fill = PatternFill(start_color="0F2942", end_color="0F2942", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=10)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(vertical="center", horizontal="left", wrap_text=True)
+
+    for r in rows:
+        ws.append([r.get(h) if r.get(h) is not None else "" for h in headers])
+
+    # Format widths and wrap text for readability
+    wide_cols = {"Exact Committee Recommendation", "Recommendation Summary", "Proposal Description", "Conditions", "Original CDSCO PDF URL"}
+    for col_idx, h in enumerate(headers, start=1):
+        col_letter = ws.cell(row=1, column=col_idx).column_letter
+        ws.column_dimensions[col_letter].width = 48 if h in wide_cols else 20
+        for row_idx in range(2, ws.max_row + 1):
+            ws.cell(row=row_idx, column=col_idx).alignment = Alignment(vertical="top", wrap_text=True)
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    # Metadata sheet
+    meta_ws = wb.create_sheet("Export Metadata")
+    meta_ws.append(["Field", "Value"])
+    meta_ws.append(["Generated At", datetime.now().isoformat()])
+    meta_ws.append(["Query", q or "(All / Filtered Master Dataset)"])
+    meta_ws.append(["Mode", mode])
+    meta_ws.append(["Committee Filter", committee or "All"])
+    meta_ws.append(["Subdivision Filter", subdivision or "All"])
+    meta_ws.append(["Manufacturer Filter", manufacturer or "All"])
+    meta_ws.append(["Records Exported", len(rows)])
+    meta_ws.append([
+        "Regulatory Notice",
+        "Committee recommendations do not automatically establish final CDSCO approvals or legally effective bans unless independently verified.",
+    ])
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="cdsco_regulatory_export_{stamp}.xlsx"'},
+    )
