@@ -19,18 +19,18 @@ window.UpdatesView = (() => {
           <div class="card">
             <h3 class="card-title">
               <span>Local Archive Backfill &amp; Incremental Refresh</span>
-              <span class="badge ${updStatus.status === "running" ? "badge-blue" : updStatus.status === "paused" ? "badge-amber" : updStatus.status === "offline" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
+              <span id="updStatusBadge" class="badge ${updStatus.status === "running" ? "badge-blue" : updStatus.status === "paused" ? "badge-amber" : updStatus.status === "offline" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
             </h3>
             <div style="margin-bottom:10px;">
-              <span class="badge ${updStatus.initial_backfill_completed ? "badge-green" : "badge-teal"}">
+              <span id="updModeBadge" class="badge ${updStatus.initial_backfill_completed ? "badge-green" : "badge-teal"}">
                 ${updStatus.initial_backfill_completed ? "Mode: Full Archive Synced — Incremental Refresh Only" : "Mode: One-Time Full Historical Download (Resumable)"}
               </span>
             </div>
-            <p class="text-sm" style="margin:0 0 8px;">${esc(updStatus.message)}</p>
+            <p id="updLiveMsg" class="text-sm" style="margin:0 0 8px;">${esc(updStatus.message)}</p>
             <div style="background:#e2e8f0;height:10px;border-radius:999px;overflow:hidden;margin-bottom:6px;">
-              <div style="width:${Math.min(100, updStatus.progress_percent || 0)}%;height:100%;background:var(--teal-600);transition:width 0.3s ease;"></div>
+              <div id="updProgressBar" style="width:${Math.min(100, updStatus.progress_percent || 0)}%;height:100%;background:var(--teal-600);transition:width 0.3s ease;"></div>
             </div>
-            <div class="text-xs muted" style="margin-bottom:10px;">
+            <div id="updLiveCounts" class="text-xs muted" style="margin-bottom:10px;">
               Local Archive: <strong>${updStatus.total_extracted || 0} / ${updStatus.total_discovered || 0} PDFs (${updStatus.progress_percent || 0}%)</strong>
               &bull; Remaining: <strong>${updStatus.remaining_to_download || 0}</strong>
               ${updStatus.total_failed ? `&bull; Failed: <strong>${updStatus.total_failed}</strong>` : ""}
@@ -60,6 +60,7 @@ window.UpdatesView = (() => {
               <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Shared Dataset</button>
               <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh Status</button>
             </div>
+            <div id="updateActionFeedback" class="text-xs" style="margin-top:8px;"></div>
           </div>
 
           <div class="card">
@@ -200,48 +201,62 @@ window.UpdatesView = (() => {
       </div>
     `;
 
-    document.getElementById("runFullUpdateBtn").addEventListener("click", async () => {
-      await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
-      window.CDSCOApp.pollUpdateStatus();
-      render(container);
-    });
+    const fbEl = document.getElementById("updateActionFeedback");
+    async function runBtnAction(btn, fn) {
+      if (!btn) return;
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Working...";
+      if (fbEl) fbEl.innerHTML = `<span class="muted">Sending request...</span>`;
+      try {
+        const res = await fn();
+        if (fbEl && res && res.message) {
+          fbEl.innerHTML = `<span style="color:var(--emerald-fg);font-weight:600;">${esc(res.message)}</span>`;
+        }
+        window.CDSCOApp.pollUpdateStatus();
+        setTimeout(() => render(container), 450);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (fbEl) {
+          fbEl.innerHTML = `<span style="color:var(--rose-fg);font-weight:600;">Action failed: ${esc(err.message)}</span>`;
+        }
+      }
+    }
+
+    document.getElementById("runFullUpdateBtn").addEventListener("click", (e) =>
+      runBtnAction(e.currentTarget, () => CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true }))
+    );
     const pauseBtn = document.getElementById("pauseUpdateBtn");
     if (pauseBtn) {
-      pauseBtn.addEventListener("click", async () => {
-        await CDSCOApi.pauseUpdate();
-        window.CDSCOApp.pollUpdateStatus();
-        render(container);
-      });
+      pauseBtn.addEventListener("click", (e) => runBtnAction(e.currentTarget, () => CDSCOApi.pauseUpdate()));
     }
     const resumeBtn = document.getElementById("extractAllRemainingBtn");
     if (resumeBtn) {
-      resumeBtn.addEventListener("click", async () => {
+      resumeBtn.addEventListener("click", (e) => {
         const yr = document.getElementById("batchYearSelect").value || null;
-        if (updStatus.initial_backfill_completed && !yr) {
-          await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
-        } else {
-          await CDSCOApi.processPending({ limit: 0, year: yr });
-        }
-        window.CDSCOApp.pollUpdateStatus();
-        render(container);
+        return runBtnAction(e.currentTarget, () =>
+          updStatus.initial_backfill_completed && !yr
+            ? CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true })
+            : CDSCOApi.processPending({ limit: 0, year: yr })
+        );
       });
     }
-    document.getElementById("extractSec50Btn").addEventListener("click", async () => {
+    document.getElementById("extractSec50Btn").addEventListener("click", (e) => {
       const yr = document.getElementById("batchYearSelect").value || null;
-      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50, year: yr });
-      window.CDSCOApp.pollUpdateStatus();
-      render(container);
+      return runBtnAction(e.currentTarget, () =>
+        CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50, year: yr })
+      );
     });
-    document.getElementById("extractSecYearBtn").addEventListener("click", async () => {
+    document.getElementById("extractSecYearBtn").addEventListener("click", (e) => {
       const yr = document.getElementById("batchYearSelect").value || null;
-      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 0, year: yr });
-      window.CDSCOApp.pollUpdateStatus();
-      render(container);
+      return runBtnAction(e.currentTarget, () =>
+        CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 0, year: yr })
+      );
     });
-    document.getElementById("runSyncOnlyBtn").addEventListener("click", async () => {
-      await CDSCOApi.checkSync();
-      render(container);
-    });
+    document.getElementById("runSyncOnlyBtn").addEventListener("click", (e) =>
+      runBtnAction(e.currentTarget, () => CDSCOApi.checkSync())
+    );
     document.getElementById("refreshUpdatesBtn").addEventListener("click", () => render(container));
 
     container.querySelectorAll("[data-review-edit]").forEach((btn) => {
@@ -274,5 +289,22 @@ window.UpdatesView = (() => {
     });
   }
 
-  return { render };
+  function updateLiveBar(st) {
+    const badge = document.getElementById("updStatusBadge");
+    const msg = document.getElementById("updLiveMsg");
+    const bar = document.getElementById("updProgressBar");
+    const counts = document.getElementById("updLiveCounts");
+    if (!badge || !bar || !counts) return;
+    badge.textContent = st.status || "idle";
+    if (msg) msg.textContent = st.message || "";
+    bar.style.width = `${Math.min(100, st.progress_percent || 0)}%`;
+    counts.innerHTML = `
+      Local Archive: <strong>${st.total_extracted || 0} / ${st.total_discovered || 0} PDFs (${st.progress_percent || 0}%)</strong>
+      &bull; Remaining: <strong>${st.remaining_to_download || 0}</strong>
+      ${st.total_failed ? `&bull; Failed: <strong>${st.total_failed}</strong>` : ""}
+      <br/>Local PDF Folder: <span class="mono">${esc(st.pdf_archive_dir || "%LOCALAPPDATA%\\CDSCORegulatoryEngine\\pdfs")}</span>
+    `;
+  }
+
+  return { render, updateLiveBar };
 })();

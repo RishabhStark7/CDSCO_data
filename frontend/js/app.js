@@ -245,6 +245,10 @@ window.CDSCOApp = (() => {
         if (st.status === "completed") {
           lastBannerMsg = st.completed_at;
           if (currentView === "overview") OverviewView.render(document.getElementById("viewContainer"));
+          if (currentView === "updates") UpdatesView.render(document.getElementById("viewContainer"));
+        } else if (st.status === "running" && currentView === "updates") {
+          // Smoothly update progress bar & counters without resetting dropdowns or buttons
+          if (UpdatesView.updateLiveBar) UpdatesView.updateLiveBar(st);
         }
       }
 
@@ -461,9 +465,19 @@ window.CDSCOApp = (() => {
     // Persistent Floating AI Chatbot Drawer (Closed by Default on All Pages)
     initFloatingChatbot();
 
-    document.getElementById("topbarUpdateBtn").addEventListener("click", async () => {
-      await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
-      pollUpdateStatus();
+    document.getElementById("topbarUpdateBtn").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      try {
+        await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });
+        pollUpdateStatus();
+      } catch (err) {
+        alert("Update check error: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Check Updates";
+      }
     });
 
     document.getElementById("dismissBannerBtn").addEventListener("click", () => {

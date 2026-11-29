@@ -185,11 +185,14 @@ def _is_division_row(row: list[str]) -> str | None:
 
 
 def _is_header_row(row: list[str]) -> bool:
-    """Detect table column header rows without false-matching narrative decision rows."""
+    """Detect table column header rows (including 2-line split headers) without false-matching decision rows."""
     cleaned_cells = [collapse_whitespace(c).lower() for c in row]
-    joined = " ".join(cleaned_cells)
-    if len(joined) > 160:
+    joined = " ".join(cleaned_cells).strip()
+    if not joined or len(joined) > 160:
         return False
+    # Catch 2-line wrapped column subheaders like ['', 'Name, Strength', '', '']
+    if joined in ("name, strength", "file name & drug name, strength", "drug name, strength", "s. no. file name & drug name, strength firm name recommendations"):
+        return True
     first_cell = cleaned_cells[0] if cleaned_cells else ""
     last_cell = cleaned_cells[-1] if cleaned_cells else ""
     has_sno_header = any(k in first_cell for k in ("s. no", "s.no", "sr.", "sl.", "sno"))
