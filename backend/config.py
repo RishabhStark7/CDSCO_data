@@ -20,7 +20,7 @@ DEFAULT_CDSCO_COMMITTEES_URL = "https://cdsco.gov.in/opencms/opencms/en/Committe
 
 # Default local Ollama settings
 DEFAULT_OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-DEFAULT_OLLAMA_MODEL = os.environ.get("CDSCO_OLLAMA_MODEL", "qwen2.5:3b")
+DEFAULT_OLLAMA_MODEL = os.environ.get("CDSCO_OLLAMA_MODEL", "qwen2.5:1.5b")
 
 # Default regulatory status message when final status is not independently verified
 DEFAULT_UNVERIFIED_STATUS_TEXT = "Final regulatory status not independently verified."
