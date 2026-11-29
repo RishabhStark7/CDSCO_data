@@ -25,6 +25,9 @@ class TriggerUpdatePayload(BaseModel):
 class ProcessPendingPayload(BaseModel):
     committee_codes: list[str] | None = None
     limit: int = Field(50, ge=1, le=5000)
+    year: str | None = None
+    subdivision: str | None = None
+    document_ids: list[int] | None = None
 
 
 class PublishPayload(BaseModel):
@@ -61,6 +64,9 @@ def process_pending_pdfs(request: Request, payload: ProcessPendingPayload):
     started = request.app.state.worker.start_process_discovered(
         committee_codes=payload.committee_codes,
         limit=payload.limit,
+        year=payload.year,
+        subdivision=payload.subdivision,
+        document_ids=payload.document_ids,
     )
     return {
         "started": started,

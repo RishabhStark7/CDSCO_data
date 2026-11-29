@@ -43,6 +43,8 @@ window.CDSCOApi = (() => {
     getDocuments: (params) => request(`/api/documents${qs(params)}`),
     ingestOfficialUrl: (payload) =>
       request("/api/documents/ingest-url", { method: "POST", body: JSON.stringify(payload) }),
+    extractDocumentNow: (docId) =>
+      request(`/api/documents/${docId}/extract`, { method: "POST" }),
     ingestSamples: () => request("/api/documents/ingest-samples", { method: "POST" }),
     getCommittees: () => request("/api/committees"),
     getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),

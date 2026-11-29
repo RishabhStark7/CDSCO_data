@@ -69,9 +69,11 @@
           </div>
         </div>
         <div class="topbar-right">
-          <div class="quick-search-wrap">
+          <div class="global-search-bar" id="globalSearchBar">
             <input type="text" id="globalQuickSearch" class="quick-search-input"
-              placeholder="Quick jump: drug, FDC, manufacturer..." />
+              placeholder="Search drug, salt, FDC, manufacturer, or decision..." autocomplete="off" />
+            <button class="btn btn-navy btn-sm" id="globalSearchBtn">Search</button>
+            <div class="autocomplete-list hidden" id="globalAcList"></div>
           </div>
           <div class="conn-badge" id="connBadge">Checking status...</div>
           <button class="btn btn-teal btn-sm" id="topbarUpdateBtn">Check Updates</button>
@@ -105,18 +107,52 @@
     </div>
   </div>
 
+  <!-- Persistent Floating AI Chatbot Widget (Closed by Default on All Pages) -->
+  <button class="chat-fab" id="chatFab" aria-label="Open AI Regulatory Assistant">
+    <span class="chat-fab-icon">&#129302;</span>
+    <span>AI Chatbot</span>
+    <span class="dot dot-idle" id="chatFabDot"></span>
+  </button>
+
+  <section class="chat-drawer hidden" id="chatDrawer" aria-label="AI Regulatory Assistant">
+    <div class="chat-drawer-header">
+      <div>
+        <div class="chat-drawer-title">CDSCO AI Assistant</div>
+        <div class="chat-drawer-sub" id="chatDrawerStatus">Deterministic DB-grounded &bull; Ollama optional</div>
+      </div>
+      <div class="row-wrap" style="gap:6px;">
+        <button class="btn-drawer-act" id="chatDrawerExpand" title="Open full-page AI Chatbot">&#8599; Full View</button>
+        <button class="btn-drawer-act" id="chatDrawerClose" aria-label="Close AI Chatbot">&times;</button>
+      </div>
+    </div>
+    <div class="chat-drawer-chips" id="chatDrawerChips">
+      <button class="pill" data-q="Is tadalafil + paracetamol approved?">Tadalafil + Paracetamol?</button>
+      <button class="pill" data-q="Which drugs were recommended for prohibition?">Prohibition list</button>
+      <button class="pill" data-q="What did SEC recommend for Siponimod?">Siponimod SEC?</button>
+    </div>
+    <div class="chat-drawer-messages" id="chatDrawerMessages">
+      <div class="muted text-xs" style="padding:8px;">
+        Ask any regulatory question from any page. Answers are strictly grounded in indexed CDSCO records with source PDF citations.
+      </div>
+    </div>
+    <div class="chat-drawer-input-row">
+      <input type="text" id="chatDrawerInput" class="input" placeholder="Ask about drug approval, SEC, DTAB, FDC..." />
+      <button class="btn btn-teal btn-sm" id="chatDrawerSend">Ask</button>
+    </div>
+  </section>
+
   <!-- Local Scripts (Zero CDN Dependencies) -->
-  <script src="/static/js/api.js?v=1.1"></script>
-  <script src="/static/js/charts.js?v=1.1"></script>
-  <script src="/static/components/overview.js?v=1.1"></script>
-  <script src="/static/components/search.js?v=1.1"></script>
-  <script src="/static/components/manufacturers.js?v=1.1"></script>
-  <script src="/static/components/committees.js?v=1.1"></script>
-  <script src="/static/components/timeline.js?v=1.1"></script>
-  <script src="/static/components/chatbot.js?v=1.1"></script>
-  <script src="/static/components/library.js?v=1.1"></script>
-  <script src="/static/components/updates.js?v=1.1"></script>
-  <script src="/static/components/settings.js?v=1.1"></script>
-  <script src="/static/js/app.js?v=1.1"></script>
+  <script src="/static/js/api.js?v=1.2"></script>
+  <script src="/static/js/charts.js?v=1.2"></script>
+  <script src="/static/components/overview.js?v=1.2"></script>
+  <script src="/static/components/search.js?v=1.2"></script>
+  <script src="/static/components/manufacturers.js?v=1.2"></script>
+  <script src="/static/components/committees.js?v=1.2"></script>
+  <script src="/static/components/timeline.js?v=1.2"></script>
+  <script src="/static/components/chatbot.js?v=1.2"></script>
+  <script src="/static/components/library.js?v=1.2"></script>
+  <script src="/static/components/updates.js?v=1.2"></script>
+  <script src="/static/components/settings.js?v=1.2"></script>
+  <script src="/static/js/app.js?v=1.2"></script>
 </body>
 </html>

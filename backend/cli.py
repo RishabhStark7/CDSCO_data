@@ -77,7 +77,12 @@ def cmd_extract_pending(args: argparse.Namespace) -> int:
     db.initialize()
     worker = UpdateWorker(db)
     committees = [c.strip().upper() for c in args.committees.split(",")] if args.committees else None
-    summary = worker.process_discovered_documents(committee_codes=committees, limit=args.limit)
+    summary = worker.process_discovered_documents(
+        committee_codes=committees,
+        limit=args.limit,
+        year=args.year,
+        subdivision=args.subdivision,
+    )
     print("=== CDSCO Batch Extraction Summary ===")
     print(json.dumps(summary, indent=2))
     return 0
@@ -124,6 +129,8 @@ def main() -> int:
 
     p_ext = sub.add_parser("extract-pending", help="Download and extract already-discovered CDSCO PDFs from SQLite")
     p_ext.add_argument("--committees", type=str, default=None, help="Comma-separated committee codes e.g. SEC,DTAB,TC")
+    p_ext.add_argument("--year", type=str, default=None, help="Filter by meeting year e.g. 2024")
+    p_ext.add_argument("--subdivision", type=str, default=None, help="Filter by subdivision/title keyword e.g. Neurology")
     p_ext.add_argument("--limit", type=int, default=50, help="Number of discovered PDFs to download and extract")
     p_ext.set_defaults(func=cmd_extract_pending)
 

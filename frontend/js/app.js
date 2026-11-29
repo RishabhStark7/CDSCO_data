@@ -267,6 +267,132 @@ window.CDSCOApp = (() => {
     }
   }
 
+  function initFloatingChatbot() {
+    const fab = document.getElementById("chatFab");
+    const drawer = document.getElementById("chatDrawer");
+    const closeBtn = document.getElementById("chatDrawerClose");
+    const expandBtn = document.getElementById("chatDrawerExpand");
+    const inputEl = document.getElementById("chatDrawerInput");
+    const sendBtn = document.getElementById("chatDrawerSend");
+    const msgsEl = document.getElementById("chatDrawerMessages");
+    const subEl = document.getElementById("chatDrawerStatus");
+    const dotEl = document.getElementById("chatFabDot");
+    if (!fab || !drawer) return;
+
+    const drawerHistory = [];
+
+    const fmt = (t) =>
+      esc(t)
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*(.+?)\*/g, "<em>$1</em>")
+        .replace(/\n/g, "<br/>");
+
+    async function refreshDrawerStatus() {
+      try {
+        const st = await CDSCOApi.getChatStatus();
+        subEl.textContent = st.available && st.model_installed
+          ? `Ollama connected (${st.configured_model})`
+          : "Deterministic DB-grounded mode (Ollama offline)";
+        dotEl.className = `dot ${st.available && st.model_installed ? "dot-idle" : "dot-offline"}`;
+      } catch (_) {}
+    }
+
+    function renderDrawerMsgs() {
+      if (!drawerHistory.length) return;
+      msgsEl.innerHTML = drawerHistory
+        .map((m, idx) => {
+          if (m.role === "user") {
+            return `<div class="chat-bubble user text-xs" style="padding:9px 12px;">${esc(m.text)}</div>`;
+          }
+          const d = m.data;
+          const st = d.regulatory_status || {};
+          const cites = (d.citations || [])
+            .slice(0, 4)
+            .map(
+              (c) => `
+              <div class="row-wrap" style="justify-content:space-between;background:#f8fafc;padding:5px 8px;border-radius:6px;font-size:11px;margin-top:4px;">
+                <span><strong>${esc(c.drug_name || "Item")}</strong> (${esc(c.meeting_date || "N/A")})</span>
+                <span>
+                  <button class="btn btn-outline btn-xs" data-dr-dec="${c.decision_id}">Detail</button>
+                  ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
+                </span>
+              </div>`
+            )
+            .join("");
+
+          let extHtml = "";
+          if (d.records_found === 0 && d.external_search) {
+            extHtml = `
+              <div class="row-wrap" style="margin-top:8px;gap:6px;">
+                <a class="btn btn-navy btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(d.external_search.google_search.url)}">Search Google</a>
+                <a class="btn btn-teal btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(d.external_search.cdsco_search.url)}">Search CDSCO</a>
+              </div>`;
+          }
+          const confBtn = d.requires_confirmation
+            ? `<div style="margin-top:6px;"><button class="btn btn-teal btn-xs" data-dr-conf="${idx}">Confirm: ${esc(d.normalized_interpretation)}</button></div>`
+            : "";
+
+          return `
+            <div class="chat-bubble bot text-xs" style="padding:10px 12px;">
+              <div style="margin-bottom:5px;"><span class="badge badge-amber">${esc(st.status_category || "Status")}</span></div>
+              <div>${fmt(d.answer)}</div>
+              ${confBtn}${cites}${extHtml}
+            </div>`;
+        })
+        .join("");
+
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+      msgsEl.querySelectorAll("[data-dr-dec]").forEach((b) =>
+        b.addEventListener("click", () => openDecisionModal(Number(b.getAttribute("data-dr-dec"))))
+      );
+      msgsEl.querySelectorAll("[data-dr-conf]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const it = drawerHistory[Number(b.getAttribute("data-dr-conf"))];
+          if (it) askDrawer(it.data.question, true);
+        })
+      );
+    }
+
+    async function askDrawer(qOverride = null, confirmNorm = false) {
+      const q = (qOverride || inputEl.value).trim();
+      if (!q) return;
+      inputEl.value = "";
+      drawerHistory.push({ role: "user", text: q });
+      renderDrawerMsgs();
+      try {
+        const res = await CDSCOApi.askChat(q, confirmNorm);
+        drawerHistory.push({ role: "bot", data: res });
+      } catch (err) {
+        drawerHistory.push({
+          role: "bot",
+          data: { question: q, answer: `Error: ${err.message}`, regulatory_status: { status_category: "Error" }, citations: [], records_found: 0 },
+        });
+      }
+      renderDrawerMsgs();
+    }
+
+    fab.addEventListener("click", () => {
+      drawer.classList.remove("hidden");
+      fab.classList.add("hidden");
+      refreshDrawerStatus();
+      inputEl.focus();
+    });
+    closeBtn.addEventListener("click", () => {
+      drawer.classList.add("hidden");
+      fab.classList.remove("hidden");
+    });
+    expandBtn.addEventListener("click", () => {
+      drawer.classList.add("hidden");
+      fab.classList.remove("hidden");
+      navigate("chatbot");
+    });
+    sendBtn.addEventListener("click", () => askDrawer());
+    inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") askDrawer(); });
+    document.querySelectorAll("#chatDrawerChips button").forEach((btn) =>
+      btn.addEventListener("click", () => askDrawer(btn.getAttribute("data-q")))
+    );
+  }
+
   function init() {
     document.querySelectorAll("#navList .nav-item").forEach((btn) => {
       btn.addEventListener("click", () => navigate(btn.getAttribute("data-view")));
@@ -277,11 +403,63 @@ window.CDSCOApp = (() => {
     });
 
     const quick = document.getElementById("globalQuickSearch");
+    const quickBtn = document.getElementById("globalSearchBtn");
+    const globalAc = document.getElementById("globalAcList");
+    let globalAcTimer = null;
+
+    const triggerGlobalSearch = () => {
+      const val = quick.value.trim();
+      globalAc.classList.add("hidden");
+      navigate("search", { query: val });
+    };
+
     quick.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && quick.value.trim()) {
-        navigate("search", { query: quick.value.trim() });
-      }
+      if (e.key === "Enter") triggerGlobalSearch();
     });
+    if (quickBtn) quickBtn.addEventListener("click", triggerGlobalSearch);
+
+    quick.addEventListener("input", () => {
+      clearTimeout(globalAcTimer);
+      const val = quick.value.trim();
+      if (val.length < 2) {
+        globalAc.classList.add("hidden");
+        return;
+      }
+      globalAcTimer = setTimeout(async () => {
+        try {
+          const res = await CDSCOApi.autocomplete(val, "all");
+          if (!res.suggestions.length) {
+            globalAc.classList.add("hidden");
+            return;
+          }
+          globalAc.innerHTML = res.suggestions
+            .slice(0, 8)
+            .map(
+              (s) => `
+              <div class="ac-item" data-val="${esc(s.label)}">
+                <div><strong>${esc(s.label)}</strong> <span class="text-xs muted">${esc(s.detail)}</span></div>
+                <span class="ac-type">${esc(s.type)}</span>
+              </div>`
+            )
+            .join("");
+          globalAc.classList.remove("hidden");
+          globalAc.querySelectorAll(".ac-item").forEach((el) => {
+            el.addEventListener("click", () => {
+              quick.value = el.getAttribute("data-val");
+              triggerGlobalSearch();
+            });
+          });
+        } catch (_) {
+          globalAc.classList.add("hidden");
+        }
+      }, 180);
+    });
+    document.addEventListener("click", (e) => {
+      if (!globalAc.contains(e.target) && e.target !== quick) globalAc.classList.add("hidden");
+    });
+
+    // Persistent Floating AI Chatbot Drawer (Closed by Default on All Pages)
+    initFloatingChatbot();
 
     document.getElementById("topbarUpdateBtn").addEventListener("click", async () => {
       await CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true });

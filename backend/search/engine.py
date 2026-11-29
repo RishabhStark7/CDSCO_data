@@ -692,6 +692,28 @@ class RegulatorySearchEngine:
         except sqlite3.OperationalError:
             return []
 
+    def _find_unextracted_doc_matches(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
+        """Surface discovered-but-unextracted CDSCO PDFs whose title mentions the query so users can extract on demand."""
+        q = (query or "").strip()
+        if len(q) < 3 or "+" in q or "," in q:
+            return []
+        with self.db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.id, d.title, d.meeting_date, d.source_url, d.processing_status,
+                       c.code AS committee_code, c.name AS committee_name, s.name AS subdivision_name
+                FROM documents d
+                LEFT JOIN committees c ON c.id = d.committee_id
+                LEFT JOIN committee_subdivisions s ON s.id = d.subdivision_id
+                WHERE d.processing_status != 'extracted'
+                  AND LOWER(d.title) LIKE '%' || LOWER(?) || '%'
+                ORDER BY d.meeting_date DESC
+                LIMIT ?
+                """,
+                (q, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def _build_response(
         self,
         query: str,
@@ -708,6 +730,7 @@ class RegulatorySearchEngine:
     ) -> dict[str, Any]:
         ext = build_external_search_links(query, identified_ingredients)
         no_results = total == 0 and bool(query)
+        unextracted = self._find_unextracted_doc_matches(query) if query else []
         return {
             "status": "ok",
             "query": query,
@@ -724,6 +747,7 @@ class RegulatorySearchEngine:
             "no_result_disclaimer": NO_RESULT_LEGAL_DISCLAIMER if no_results else None,
             "categories": categories or {},
             "fdc_groups": fdc_groups or {},
+            "unextracted_document_matches": unextracted,
             "external_search": ext,
         }
 

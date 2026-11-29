@@ -140,6 +140,14 @@ def ingest_official_url(request: Request, payload: IngestUrlPayload):
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+@router.post("/{document_id}/extract")
+def extract_single_document_now(request: Request, document_id: int):
+    """Immediately download and extract a single discovered CDSCO PDF on demand."""
+    worker = request.app.state.worker
+    summary = worker.process_discovered_documents(document_ids=[document_id], limit=1)
+    return {"status": "ok", "summary": summary}
+
+
 @router.post("/ingest-samples")
 def ingest_samples(request: Request):
     worker = request.app.state.worker

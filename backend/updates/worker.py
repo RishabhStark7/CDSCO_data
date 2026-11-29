@@ -190,6 +190,9 @@ class UpdateWorker:
         self,
         committee_codes: list[str] | None = None,
         limit: int = 50,
+        year: str | None = None,
+        subdivision: str | None = None,
+        document_ids: list[int] | None = None,
     ) -> bool:
         """Start background download & extraction of already-discovered unextracted PDFs (fast, skips HTML re-crawl)."""
         with self._lock:
@@ -208,7 +211,13 @@ class UpdateWorker:
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run_process_discovered_worker,
-            kwargs={"committee_codes": committee_codes, "limit": limit},
+            kwargs={
+                "committee_codes": committee_codes,
+                "limit": limit,
+                "year": year,
+                "subdivision": subdivision,
+                "document_ids": document_ids,
+            },
             daemon=True,
             name="cdsco-batch-extract-worker",
         )
@@ -219,6 +228,9 @@ class UpdateWorker:
         self,
         committee_codes: list[str] | None,
         limit: int,
+        year: str | None = None,
+        subdivision: str | None = None,
+        document_ids: list[int] | None = None,
     ) -> None:
         errors: list[str] = []
         try:
@@ -230,7 +242,13 @@ class UpdateWorker:
                     completed_at=datetime.now(timezone.utc).isoformat(),
                 )
                 return
-            summary = self.process_discovered_documents(committee_codes=committee_codes, limit=limit)
+            summary = self.process_discovered_documents(
+                committee_codes=committee_codes,
+                limit=limit,
+                year=year,
+                subdivision=subdivision,
+                document_ids=document_ids,
+            )
             now_iso = datetime.now(timezone.utc).isoformat()
             self._set_state(
                 status="completed",
@@ -261,6 +279,9 @@ class UpdateWorker:
         committee_codes: list[str] | None = None,
         limit: int = 50,
         request_delay: float | None = None,
+        year: str | None = None,
+        subdivision: str | None = None,
+        document_ids: list[int] | None = None,
     ) -> dict[str, Any]:
         """Download and extract already-discovered unextracted CDSCO documents from SQLite, newest first."""
         with self.db.read_connection() as conn:
@@ -268,15 +289,26 @@ class UpdateWorker:
                 r["key"]: r["value"]
                 for r in conn.execute("SELECT key, value FROM user_preferences").fetchall()
             }
-            delay = request_delay if request_delay is not None else min(0.7, float(prefs.get("request_delay_seconds", "0.7")))
+            delay = request_delay if request_delay is not None else min(0.6, float(prefs.get("request_delay_seconds", "0.6")))
 
             where = ["d.processing_status IN ('discovered', 'failed')", "d.source_url IS NOT NULL"]
             params: list[Any] = []
-            if committee_codes:
-                upper_codes = [c.upper() for c in committee_codes]
-                ph = ",".join("?" for _ in upper_codes)
-                where.append(f"UPPER(c.code) IN ({ph})")
-                params.extend(upper_codes)
+            if document_ids:
+                ph = ",".join("?" for _ in document_ids)
+                where = [f"d.id IN ({ph})", "d.source_url IS NOT NULL"]
+                params.extend(document_ids)
+            else:
+                if committee_codes:
+                    upper_codes = [c.upper() for c in committee_codes]
+                    ph = ",".join("?" for _ in upper_codes)
+                    where.append(f"UPPER(c.code) IN ({ph})")
+                    params.extend(upper_codes)
+                if year:
+                    where.append("d.meeting_date LIKE ?")
+                    params.append(f"{year.strip()}%")
+                if subdivision:
+                    where.append("(LOWER(COALESCE(s.name,'')) LIKE '%' || LOWER(?) || '%' OR LOWER(d.title) LIKE '%' || LOWER(?) || '%')")
+                    params.extend([subdivision.strip(), subdivision.strip()])
 
             candidates = [
                 dict(r)

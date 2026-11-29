@@ -27,10 +27,23 @@ window.UpdatesView = (() => {
               Connectivity: <strong>${updStatus.is_online === false ? "Offline" : updStatus.is_online === true ? "Online" : "Pending"}</strong> &bull;
               Last Successful Update: <strong>${esc(updStatus.last_successful_update || "N/A")}</strong>
             </div>
-            <div class="row-wrap">
-              <button class="btn btn-teal btn-sm" id="runFullUpdateBtn">Run Sync + CDSCO Update Now</button>
+            <div class="row-wrap" style="margin-bottom:8px;">
+              <select id="batchYearSelect" class="select" style="width:130px;">
+                <option value="">All Years</option>
+                <option value="2026">2026</option>
+                <option value="2025">2025</option>
+                <option value="2024">2024</option>
+                <option value="2023">2023</option>
+                <option value="2022">2022</option>
+                <option value="2021">2021</option>
+                <option value="2020">2020</option>
+              </select>
               <button class="btn btn-navy btn-sm" id="extractSec50Btn">Extract Next 50 SEC PDFs</button>
-              <button class="btn btn-outline btn-sm" id="extractAll100Btn">Extract Next 100 (All Committees)</button>
+              <button class="btn btn-teal btn-sm" id="extractSecYearBtn">Extract Selected Year SEC (All)</button>
+              <button class="btn btn-amber btn-sm" id="extractAllRemainingBtn">Extract ALL Remaining PDFs (Background)</button>
+            </div>
+            <div class="row-wrap">
+              <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Run Sync + CDSCO Discovery Now</button>
               <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Shared Dataset</button>
               <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh Status</button>
             </div>
@@ -180,12 +193,20 @@ window.UpdatesView = (() => {
       render(container);
     });
     document.getElementById("extractSec50Btn").addEventListener("click", async () => {
-      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50 });
+      const yr = document.getElementById("batchYearSelect").value || null;
+      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50, year: yr });
       window.CDSCOApp.pollUpdateStatus();
       render(container);
     });
-    document.getElementById("extractAll100Btn").addEventListener("click", async () => {
-      await CDSCOApi.processPending({ limit: 100 });
+    document.getElementById("extractSecYearBtn").addEventListener("click", async () => {
+      const yr = document.getElementById("batchYearSelect").value || null;
+      await CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 2500, year: yr });
+      window.CDSCOApp.pollUpdateStatus();
+      render(container);
+    });
+    document.getElementById("extractAllRemainingBtn").addEventListener("click", async () => {
+      const yr = document.getElementById("batchYearSelect").value || null;
+      await CDSCOApi.processPending({ limit: 3000, year: yr });
       window.CDSCOApp.pollUpdateStatus();
       render(container);
     });

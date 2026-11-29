@@ -237,10 +237,39 @@ window.SearchView = (() => {
         }
       }
 
+      // Unextracted discovered PDF matches (allows instant on-demand extraction of historical PDFs like 2024 SEC docs!)
+      let unextractedHtml = "";
+      if (data.unextracted_document_matches && data.unextracted_document_matches.length) {
+        unextractedHtml = `
+          <div class="alert alert-info" style="margin-bottom:14px;">
+            <div style="font-weight:700;margin-bottom:6px;">
+              Discovered CDSCO PDFs Matching "${esc(data.query)}" Not Yet Extracted (${data.unextracted_document_matches.length})
+            </div>
+            <div class="stack" style="gap:6px;">
+              ${data.unextracted_document_matches
+                .map(
+                  (u) => `
+                <div class="row-wrap" style="justify-content:space-between;background:#fff;padding:8px 10px;border-radius:8px;border:1px solid #bfdbfe;">
+                  <div class="text-xs">
+                    <strong>${esc(u.title)}</strong>
+                    <div class="muted">${esc(u.committee_name || u.committee_code || "")} ${u.subdivision_name ? "&bull; " + esc(u.subdivision_name) : ""} &bull; ${esc(u.meeting_date || "N/A")}</div>
+                  </div>
+                  <div class="row-wrap" style="gap:6px;">
+                    <button class="btn btn-teal btn-xs" data-extract-doc="${u.id}">Download &amp; Extract Now</button>
+                    ${u.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(u.source_url)}" target="_blank" rel="noopener noreferrer">Open PDF</a>` : ""}
+                  </div>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>
+        `;
+      }
+
       // Strict FDC grouped display
       let bodyHtml = "";
       if (data.total === 0) {
-        bodyHtml = renderExternalSearchBlock(data.external_search, true);
+        bodyHtml = unextractedHtml + renderExternalSearchBlock(data.external_search, true);
       } else if (data.effective_mode === "strict_fdc" && data.fdc_groups) {
         const g = data.fdc_groups;
         if (g.exact && g.exact.length) {
@@ -252,9 +281,10 @@ window.SearchView = (() => {
         if (g.superset_plus_multiple && g.superset_plus_multiple.length) {
           bodyHtml += `<h4 style="margin:14px 0 8px;">Priority 3: Supersets (+Multiple Additional Ingredients) (${g.superset_plus_multiple.length})</h4>` + renderResultsTable(g.superset_plus_multiple);
         }
-        bodyHtml += renderExternalSearchBlock(data.external_search, false);
+        bodyHtml += unextractedHtml + renderExternalSearchBlock(data.external_search, false);
       } else {
         bodyHtml =
+          unextractedHtml +
           (rowsToShow.length
             ? renderResultsTable(rowsToShow)
             : `<div class="muted text-sm" style="padding:14px 0;">No records in this category tab.</div>`) +
@@ -262,6 +292,22 @@ window.SearchView = (() => {
       }
 
       resultsEl.innerHTML = `<div class="card">${headerInfo}${warnHtml}${categoryTabsHtml}${bodyHtml}</div>`;
+
+      // Bind one-click on-demand extraction buttons for discovered historical PDFs
+      resultsEl.querySelectorAll("[data-extract-doc]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const docId = Number(btn.getAttribute("data-extract-doc"));
+          btn.disabled = true;
+          btn.textContent = "Extracting...";
+          try {
+            await CDSCOApi.extractDocumentNow(docId);
+            runSearch(resultsEl);
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = "Retry Extract";
+          }
+        });
+      });
 
       // Bind row clicks to Decision Detail modal
       resultsEl.querySelectorAll("tr.clickable-row").forEach((tr) => {
