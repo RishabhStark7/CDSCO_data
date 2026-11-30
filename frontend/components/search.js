@@ -1,4 +1,4 @@
-/* Streamlined Search & Browse All Drugs (A-Z) — Zomato Collapsible Filter Drawer & Decision Cards */
+/* Search & Browse All Drugs (A-Z) — Minimal Consumer UX, Collapsible Filters */
 
 window.SearchView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -14,7 +14,7 @@ window.SearchView = (() => {
     sort: "newest",
     confirm_normalized: false,
     activeCategoryTab: "all",
-    activeViewTab: "results", // "results" | "directory"
+    activeViewTab: "results",
     filtersOpen: false,
     drugDirectoryLetter: "",
     drugDirectoryFilter: "",
@@ -24,21 +24,22 @@ window.SearchView = (() => {
   function classBadge(cls) {
     const c = (cls || "").toLowerCase();
     if (c.includes("prohibition") || c.includes("not recommended")) return "badge-rose";
-    if (c.includes("approval") || c.includes("permission") || c.includes("clinical trial recommended") || c.includes("package insert") || c.includes("indication")) return "badge-green";
+    if (c.includes("approval") || c.includes("permission") || c.includes("clinical trial recommended")) return "badge-green";
     if (c.includes("revised") || c.includes("additional") || c.includes("deferred") || c.includes("further") || c.includes("referred")) return "badge-amber";
-    if (c.includes("amendment")) return "badge-blue";
+    if (c.includes("amendment") || c.includes("package insert") || c.includes("indication")) return "badge-blue";
     return "badge-slate";
   }
 
-  function activeFilterCount() {
-    let n = 0;
-    if (state.mode !== "auto") n++;
-    if (state.committee) n++;
-    if (state.subdivision) n++;
-    if (state.classification) n++;
-    if (state.manufacturer) n++;
-    if (state.date_from || state.date_to) n++;
-    return n;
+  function hasActiveFilters() {
+    return Boolean(
+      state.mode !== "auto" ||
+      state.committee ||
+      state.subdivision ||
+      state.classification ||
+      state.manufacturer ||
+      state.date_from ||
+      state.date_to
+    );
   }
 
   function renderExternalSearchBlock(ext, isZeroResult) {
@@ -46,23 +47,18 @@ window.SearchView = (() => {
     if (isZeroResult) {
       return `
         <div class="notice-well">
-          <div style="font-weight:700;margin-bottom:4px;">No matching CDSCO records found locally.</div>
-          <div class="text-sm muted" style="margin-bottom:12px;">${esc(ext.notices.disclaimer)}</div>
+          <div style="font-weight:700;margin-bottom:10px;">No local records found.</div>
           <div class="row-wrap">
             <a class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer" href="${esc(ext.google_search.url)}">Search Google</a>
             <a class="btn btn-green btn-sm" target="_blank" rel="noopener noreferrer" href="${esc(ext.cdsco_search.url)}">Search CDSCO</a>
-            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener noreferrer" href="${esc(ext.official_documents_search.url)}">Official Docs</a>
           </div>
         </div>
       `;
     }
     return `
-      <div class="row-wrap" style="justify-content:space-between;padding-top:16px;border-top:1px solid var(--hairline);margin-top:16px;">
-        <span class="text-xs muted">Check external sources</span>
-        <div class="row-wrap">
-          <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.google_search.url)}">Google</a>
-          <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.cdsco_search.url)}">CDSCO</a>
-        </div>
+      <div class="row-wrap" style="justify-content:flex-end;gap:8px;margin-top:16px;">
+        <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.google_search.url)}">Search Google</a>
+        <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.cdsco_search.url)}">Search CDSCO</a>
       </div>
     `;
   }
@@ -73,7 +69,7 @@ window.SearchView = (() => {
   }
 
   async function loadAllDrugsDirectory(dirBodyEl, onSelectDrug) {
-    dirBodyEl.innerHTML = `<div class="loading-box">Loading drugs...</div>`;
+    dirBodyEl.innerHTML = `<div class="loading-box">Loading...</div>`;
     try {
       const data = await CDSCOApi.getDrugs({
         q: state.drugDirectoryFilter,
@@ -81,11 +77,10 @@ window.SearchView = (() => {
         limit: 600,
       });
       if (!data.drugs.length) {
-        dirBodyEl.innerHTML = `<div class="muted text-sm" style="padding:16px 0;">No drugs match this filter.</div>`;
+        dirBodyEl.innerHTML = `<div class="muted text-sm" style="padding:12px 0;">No drugs found.</div>`;
         return;
       }
       dirBodyEl.innerHTML = `
-        <div class="text-xs muted" style="margin-bottom:12px;">Showing ${data.drugs.length} of ${data.total_unique_drugs} indexed drugs. Click any drug to view decisions.</div>
         <div class="drug-chip-grid">
           ${data.drugs
             .map(
@@ -93,9 +88,8 @@ window.SearchView = (() => {
             <button class="drug-chip-card" data-pick-drug="${esc(d.drug_name)}" title="${esc(d.drug_name)}">
               <div style="min-width:0;flex:1;">
                 <div class="drug-chip-name">${esc(d.drug_name)}</div>
-                <div class="drug-chip-meta">${esc(d.latest_meeting_date || "—")}${d.is_fdc ? " &middot; FDC" : ""}${d.committees ? " &middot; " + esc(d.committees) : ""}</div>
+                <div class="drug-chip-meta">${esc(d.committees || "CDSCO")}${d.latest_meeting_date ? " &middot; " + esc(d.latest_meeting_date) : ""}</div>
               </div>
-              <span class="drug-chip-count">${d.decision_count}</span>
             </button>`
             )
             .join("")}
@@ -110,7 +104,7 @@ window.SearchView = (() => {
   }
 
   async function runSearch(resultsEl) {
-    resultsEl.innerHTML = `<div class="loading-box">Searching records...</div>`;
+    resultsEl.innerHTML = `<div class="loading-box">Searching...</div>`;
     const params = {
       q: state.q,
       mode: state.mode,
@@ -131,7 +125,7 @@ window.SearchView = (() => {
       if (data.status === "confirmation_required") {
         resultsEl.innerHTML = `
           <div class="card">
-            <div class="notice-well" style="margin-bottom:16px;">
+            <div class="notice-well" style="margin-bottom:14px;">
               <div style="font-weight:700;margin-bottom:6px;">Confirm ingredients</div>
               <div class="text-sm muted" style="margin-bottom:12px;">${esc(data.message)}</div>
               <button class="btn btn-primary btn-sm" id="confirmNormBtn">Search ${esc(data.normalized_interpretation)}</button>
@@ -148,28 +142,23 @@ window.SearchView = (() => {
 
       const headerInfo = `
         <div class="row-wrap" style="justify-content:space-between;margin-bottom:16px;">
-          <div class="text-sm"><strong>${data.total}</strong> result${data.total === 1 ? "" : "s"}${state.q ? ` for <strong>"${esc(state.q)}"</strong>` : ""}</div>
+          <div class="text-sm muted">${data.total} result${data.total === 1 ? "" : "s"}${state.q ? ` for <strong style="color:var(--ink-900);">${esc(state.q)}</strong>` : ""}</div>
           <div class="row-wrap">
-            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", params)}">Export Excel</a>
-            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", params)}">Export CSV</a>
+            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", params)}">Excel</a>
+            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", params)}">CSV</a>
           </div>
         </div>
       `;
-
-      let warnHtml = "";
-      if (data.effective_mode === "strict_fdc" && data.message) {
-        warnHtml += `<div class="notice-well text-sm" style="margin-bottom:16px;">${esc(data.message)}</div>`;
-      }
 
       let categoryTabsHtml = "";
       let rowsToShow = data.results;
       if (data.effective_mode === "single_ingredient" && data.categories && Object.keys(data.categories).length) {
         const cats = data.categories;
         const tabDefs = [
-          { id: "all", label: `All (${data.total})` },
-          { id: "exact_single_ingredient", label: `Single (${(cats.exact_single_ingredient || []).length})` },
-          { id: "fdcs_containing_ingredient", label: `FDCs (${(cats.fdcs_containing_ingredient || []).length})` },
-          { id: "synonym_matches", label: `Synonyms (${(cats.synonym_matches || []).length})` },
+          { id: "all", label: "All" },
+          { id: "exact_single_ingredient", label: "Single Drug" },
+          { id: "fdcs_containing_ingredient", label: "FDCs" },
+          { id: "synonym_matches", label: "Synonyms" },
         ].filter((t) => t.id === "all" || (cats[t.id] && cats[t.id].length > 0));
         if (tabDefs.length > 1) {
           categoryTabsHtml = `
@@ -189,7 +178,7 @@ window.SearchView = (() => {
       if (data.unextracted_document_matches && data.unextracted_document_matches.length) {
         unextractedHtml = `
           <div class="notice-well" style="margin-bottom:16px;">
-            <div style="font-weight:700;margin-bottom:8px;">Matching CDSCO PDFs not yet extracted (${data.unextracted_document_matches.length})</div>
+            <div style="font-weight:700;margin-bottom:8px;">Matching PDFs pending extraction</div>
             <div class="stack" style="gap:8px;">
               ${data.unextracted_document_matches
                 .map(
@@ -197,10 +186,10 @@ window.SearchView = (() => {
                 <div class="row-wrap" style="justify-content:space-between;background:#fff;padding:10px 12px;border-radius:10px;border:1px solid var(--hairline);">
                   <div class="text-xs">
                     <strong>${esc(u.title)}</strong>
-                    <div class="muted">${esc(u.committee_code || "")} &middot; ${esc(u.meeting_date || "—")}</div>
+                    <div class="muted">${esc(u.committee_code || "")}${u.meeting_date ? " &middot; " + esc(u.meeting_date) : ""}</div>
                   </div>
                   <div class="row-wrap">
-                    <button class="btn btn-green btn-xs" data-extract-doc="${u.id}">Extract Now</button>
+                    <button class="btn btn-green btn-xs" data-extract-doc="${u.id}">Extract</button>
                     ${u.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(u.source_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
                   </div>
                 </div>`
@@ -217,13 +206,13 @@ window.SearchView = (() => {
       } else if (data.effective_mode === "strict_fdc" && data.fdc_groups) {
         const g = data.fdc_groups;
         if (g.exact && g.exact.length) {
-          bodyHtml += `<div class="field-label" style="margin:8px 0 10px;">Exact Combination (${g.exact.length})</div>` + renderCards(g.exact);
+          bodyHtml += `<div class="field-label" style="margin:8px 0 10px;">Exact Combination</div>` + renderCards(g.exact);
         }
         if (g.superset_plus_one && g.superset_plus_one.length) {
-          bodyHtml += `<div class="field-label" style="margin:20px 0 10px;">With +1 Ingredient (${g.superset_plus_one.length})</div>` + renderCards(g.superset_plus_one);
+          bodyHtml += `<div class="field-label" style="margin:20px 0 10px;">Larger Combinations</div>` + renderCards(g.superset_plus_one);
         }
         if (g.superset_plus_multiple && g.superset_plus_multiple.length) {
-          bodyHtml += `<div class="field-label" style="margin:20px 0 10px;">With Additional Ingredients (${g.superset_plus_multiple.length})</div>` + renderCards(g.superset_plus_multiple);
+          bodyHtml += `<div class="field-label" style="margin:20px 0 10px;">Multi-Ingredient Combinations</div>` + renderCards(g.superset_plus_multiple);
         }
         bodyHtml += unextractedHtml + renderExternalSearchBlock(data.external_search, false);
       } else {
@@ -231,11 +220,11 @@ window.SearchView = (() => {
           unextractedHtml +
           (rowsToShow.length
             ? renderCards(rowsToShow)
-            : `<div class="card"><div class="muted text-sm">No records in this tab.</div></div>`) +
+            : `<div class="card"><div class="muted text-sm">No records found.</div></div>`) +
           renderExternalSearchBlock(data.external_search, false);
       }
 
-      resultsEl.innerHTML = `${headerInfo}${warnHtml}${categoryTabsHtml}${bodyHtml}`;
+      resultsEl.innerHTML = `${headerInfo}${categoryTabsHtml}${bodyHtml}`;
 
       resultsEl.querySelectorAll("[data-extract-doc]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -264,7 +253,7 @@ window.SearchView = (() => {
         });
       });
     } catch (err) {
-      resultsEl.innerHTML = `<div class="alert alert-danger">Search failed: ${esc(err.message)}</div>`;
+      resultsEl.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
     }
   }
 
@@ -279,12 +268,10 @@ window.SearchView = (() => {
       Object.assign(state, initialFilters);
       state.activeViewTab = "results";
     }
-    if (initialTab) {
-      state.activeViewTab = initialTab;
-    }
+    if (initialTab) state.activeViewTab = initialTab;
     if (!filterOptions) filterOptions = await CDSCOApi.getFilterOptions();
 
-    const fCount = activeFilterCount();
+    const activeF = hasActiveFilters();
     const letters = ["", "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","#"];
 
     container.innerHTML = `
@@ -292,14 +279,12 @@ window.SearchView = (() => {
         <div class="card card-compact">
           <div class="row-wrap" style="justify-content:space-between;margin-bottom:14px;">
             <div class="segmented" id="searchViewSwitch">
-              <button class="seg-btn ${state.activeViewTab === "results" ? "active" : ""}" data-vtab="results">Search Decisions</button>
-              <button class="seg-btn ${state.activeViewTab === "directory" ? "active" : ""}" data-vtab="directory">Browse All Drugs (A&ndash;Z)</button>
+              <button class="seg-btn ${state.activeViewTab === "results" ? "active" : ""}" data-vtab="results">Decisions</button>
+              <button class="seg-btn ${state.activeViewTab === "directory" ? "active" : ""}" data-vtab="directory">All Drugs A&ndash;Z</button>
             </div>
             <div class="row-wrap">
-              <button class="btn btn-outline btn-sm" id="toggleFiltersBtn">
-                Filters${fCount ? ` (${fCount})` : ""}
-              </button>
-              ${fCount || state.q ? `<button class="btn btn-ghost btn-sm" id="searchClearBtn">Reset</button>` : ""}
+              <button class="btn ${activeF ? "btn-primary" : "btn-outline"} btn-sm" id="toggleFiltersBtn">Filters</button>
+              ${activeF || state.q ? `<button class="btn btn-ghost btn-sm" id="searchClearBtn">Reset</button>` : ""}
             </div>
           </div>
 
@@ -307,23 +292,22 @@ window.SearchView = (() => {
             <div class="row-wrap" style="gap:8px;">
               <input type="text" id="mainSearchInput" class="input" style="flex:1;"
                 value="${esc(state.q)}"
-                placeholder="Type drug name, strict FDC (A + B), or manufacturer..." autocomplete="off" />
-              <select id="fltSort" class="select" style="width:156px;">
-                <option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest First</option>
-                <option value="oldest" ${state.sort === "oldest" ? "selected" : ""}>Oldest First</option>
+                placeholder="Search drug, FDC (A + B), or manufacturer" autocomplete="off" />
+              <select id="fltSort" class="select" style="width:148px;">
+                <option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest</option>
+                <option value="oldest" ${state.sort === "oldest" ? "selected" : ""}>Oldest</option>
               </select>
               <button class="btn btn-primary" id="searchSubmitBtn">Search</button>
             </div>
 
-            <!-- Collapsible Filter Tray (Hidden by Default for Low Cognitive Load) -->
             <div id="filterDrawer" class="filter-drawer ${state.filtersOpen ? "" : "hidden"}">
               <div class="filter-grid">
                 <div>
-                  <label class="field-label">Search Mode</label>
+                  <label class="field-label">Mode</label>
                   <select id="fltMode" class="select">
-                    <option value="auto" ${state.mode === "auto" ? "selected" : ""}>Smart (Drug / FDC)</option>
-                    <option value="exact_fdc" ${state.mode === "exact_fdc" ? "selected" : ""}>Strict FDC Only</option>
-                    <option value="manufacturer" ${state.mode === "manufacturer" ? "selected" : ""}>Manufacturer</option>
+                    <option value="auto" ${state.mode === "auto" ? "selected" : ""}>Drug / FDC</option>
+                    <option value="exact_fdc" ${state.mode === "exact_fdc" ? "selected" : ""}>Strict FDC</option>
+                    <option value="manufacturer" ${state.mode === "manufacturer" ? "selected" : ""}>Company</option>
                     <option value="brand" ${state.mode === "brand" ? "selected" : ""}>Brand</option>
                     <option value="full_text" ${state.mode === "full_text" ? "selected" : ""}>Full Text</option>
                   </select>
@@ -331,38 +315,38 @@ window.SearchView = (() => {
                 <div>
                   <label class="field-label">Committee</label>
                   <select id="fltCommittee" class="select">
-                    <option value="">All Committees</option>
+                    <option value="">All</option>
                     ${filterOptions.committees.map((c) => `<option value="${esc(c.code)}" ${state.committee === c.code ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
                   </select>
                 </div>
                 <div>
-                  <label class="field-label">SEC Subdivision</label>
+                  <label class="field-label">Subdivision</label>
                   <select id="fltSubdiv" class="select">
-                    <option value="">All Subdivisions</option>
-                    ${filterOptions.subdivisions.map((s) => `<option value="${esc(s.name)}" ${state.subdivision === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+                    <option value="">All</option>
+                    ${filterOptions.subdivisions.map((s) => `<option value="${esc(s.name)}" ${state.subdivision === s.name ? "selected" : ""}>${esc(s.name.replace(/^SEC\s*/i, ""))}</option>`).join("")}
                   </select>
                 </div>
                 <div>
-                  <label class="field-label">Decision Outcome</label>
+                  <label class="field-label">Outcome</label>
                   <select id="fltClass" class="select">
-                    <option value="">All Outcomes</option>
+                    <option value="">All</option>
                     ${filterOptions.classifications.map((c) => `<option value="${esc(c)}" ${state.classification === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
                   </select>
                 </div>
                 <div>
-                  <label class="field-label">Manufacturer</label>
+                  <label class="field-label">Company</label>
                   <input type="text" id="fltMfr" class="input" value="${esc(state.manufacturer)}" placeholder="Company name" />
                 </div>
                 <div>
-                  <label class="field-label">From Date</label>
+                  <label class="field-label">From</label>
                   <input type="date" id="fltDateFrom" class="input" value="${esc(state.date_from)}" />
                 </div>
                 <div>
-                  <label class="field-label">To Date</label>
+                  <label class="field-label">To</label>
                   <input type="date" id="fltDateTo" class="input" value="${esc(state.date_to)}" />
                 </div>
                 <div style="display:flex;align-items:flex-end;">
-                  <button class="btn btn-primary" id="applyFiltersBtn" style="width:100%;">Apply Filters</button>
+                  <button class="btn btn-primary" id="applyFiltersBtn" style="width:100%;">Apply</button>
                 </div>
               </div>
             </div>
@@ -371,7 +355,7 @@ window.SearchView = (() => {
           <div id="dirControlsWrap" class="${state.activeViewTab === "directory" ? "" : "hidden"}">
             <div class="row-wrap" style="margin-bottom:12px;">
               <input type="text" id="dirFilterInput" class="input" style="max-width:340px;"
-                value="${esc(state.drugDirectoryFilter)}" placeholder="Filter drugs by name..." />
+                value="${esc(state.drugDirectoryFilter)}" placeholder="Filter drugs" />
             </div>
             <div class="az-bar" id="azBar">
               ${letters.map((l) => `<button class="az-btn ${state.drugDirectoryLetter === l ? "active" : ""}" data-az="${l}">${l || "All"}</button>`).join("")}
@@ -402,8 +386,7 @@ window.SearchView = (() => {
       state.date_to = document.getElementById("fltDateTo").value;
       state.confirm_normalized = false;
       state.activeCategoryTab = "all";
-      const cnt = activeFilterCount();
-      toggleFiltersBtn.textContent = cnt ? `Filters (${cnt})` : "Filters";
+      toggleFiltersBtn.className = `btn ${hasActiveFilters() ? "btn-primary" : "btn-outline"} btn-sm`;
       runSearch(resultsEl);
     };
 

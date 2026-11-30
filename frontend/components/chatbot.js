@@ -26,26 +26,15 @@ window.ChatbotView = (() => {
       <div class="stack">
         <div class="card">
           <div class="section-head" style="margin-bottom:14px;">
-            <div>
-              <h2 class="section-title">Ask Regulatory AI</h2>
-              <p class="section-sub">
-                ${status.available && status.model_installed ? `Local AI active (${esc(status.configured_model)})` : "Database search mode (local AI offline)"}
-              </p>
-            </div>
-            ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure AI</button>` : ""}
+            <h2 class="section-title">Ask AI</h2>
+            ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure</button>` : ""}
           </div>
 
           <div class="pill-bar" id="chatSampleChips" style="margin-bottom:16px;">
             ${SAMPLES.map((s) => `<button class="pill" data-q="${esc(s)}">${esc(s)}</button>`).join("")}
           </div>
 
-          <div class="chat-messages" id="chatMessages">
-            ${
-              history.length === 0
-                ? `<div class="muted text-sm" style="padding:24px 8px;">Ask about drug approvals, Phase IV/PMS, FDCs, or committee recommendations.</div>`
-                : ""
-            }
-          </div>
+          <div class="chat-messages" id="chatMessages"></div>
 
           <div class="row-wrap" style="gap:8px;">
             <input type="text" id="chatInput" class="input" style="flex:1;"
@@ -88,7 +77,7 @@ window.ChatbotView = (() => {
           if (d.citations && d.citations.length) {
             extraHtml += `
               <div class="chat-citations">
-                <div class="field-label">Sources (${d.records_found})</div>
+                <div class="field-label">Sources</div>
                 ${d.citations
                   .map(
                     (c) => `

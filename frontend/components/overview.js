@@ -1,4 +1,4 @@
-/* Home View — Zomato-Style Discovery, Quick Browse Shelf & Scannable Decision Feed */
+/* Home View — Clean Zomato-Style Discovery & Scannable Decision Feed */
 
 window.OverviewView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -6,45 +6,78 @@ window.OverviewView = (() => {
 
   function shortStatusLabel(r) {
     if (r.approval_signal && r.approval_signal.is_inferred_approved) {
-      const b = r.approval_signal.approval_basis || "Approved";
-      if (b.includes("Phase III") && b.includes("Phase IV")) return { text: "Approved · Phase III & IV", cls: "badge-green" };
-      if (b.includes("Phase IV") || b.includes("PMS")) return { text: "Approved · Phase IV / PMS", cls: "badge-green" };
-      if (b.includes("Phase III")) return { text: "Approved · Phase III Cleared", cls: "badge-green" };
-      return { text: "Approved", cls: "badge-green" };
+      return { text: "Approved", cls: "badge-green", basis: approvalBasisShort(r.approval_signal) };
     }
-    const cls = r.decision_classification || "Decision";
-    return { text: cls, cls: SearchView.classBadge(cls) };
+    const raw = r.decision_classification || "";
+    const low = raw.toLowerCase();
+    if (low.includes("prohibition")) return { text: "Prohibition", cls: "badge-rose", basis: "" };
+    if (low.includes("not recommended")) return { text: "Not Recommended", cls: "badge-rose", basis: "" };
+    if (low.includes("approval") || low.includes("permission") || low.includes("clinical trial recommended")) {
+      return { text: "Recommended", cls: "badge-green", basis: "" };
+    }
+    if (low.includes("deferred")) return { text: "Deferred", cls: "badge-amber", basis: "" };
+    if (low.includes("revised") || low.includes("additional") || low.includes("further") || low.includes("referred")) {
+      return { text: "Under Review", cls: "badge-amber", basis: "" };
+    }
+    if (low.includes("amendment") || low.includes("package insert") || low.includes("indication")) {
+      return { text: "Update", cls: "badge-blue", basis: "" };
+    }
+    return { text: raw || "Record", cls: "badge-slate", basis: "" };
+  }
+
+  function approvalBasisShort(sig) {
+    if (!sig) return "";
+    const b = sig.approval_basis || "";
+    if (b.includes("Phase III") && b.includes("Phase IV")) return "Phase III & IV";
+    if (b.includes("Phase IV") || b.includes("PMS")) return "Phase IV / PMS";
+    if (b.includes("Phase III")) return "Phase III Cleared";
+    return "";
+  }
+
+  function displayDrugAndMfr(r) {
+    let drug = (r.drug_name || "").trim();
+    let mfr = (r.manufacturer_name || "").trim();
+    // Guard against legacy rows where an FDC formulation string landed in manufacturer_name
+    if (!drug && mfr && (mfr.includes("+") || mfr.includes("%") || /^FDC\//i.test(mfr))) {
+      drug = mfr;
+      mfr = "";
+    }
+    return { drug: drug || "Regulatory Record", mfr };
   }
 
   function renderDecisionCard(r) {
     const st = shortStatusLabel(r);
+    const { drug, mfr } = displayDrugAndMfr(r);
     const snippet = (
       (r.approval_signal && r.approval_signal.evidence_excerpt) ||
       r.recommendation_summary ||
       r.exact_recommendation ||
       ""
-    ).slice(0, 175);
+    ).slice(0, 165);
+
+    const comm = r.committee_code || r.committee_name || "CDSCO";
+    const sub = r.subdivision_name ? r.subdivision_name.replace(/^SEC\s*/i, "") : "";
+    const metaParts = [
+      mfr,
+      sub ? `${comm} (${sub})` : comm,
+      r.meeting_date || "",
+      st.basis,
+    ].filter(Boolean);
 
     return `
       <article class="decision-card" data-open-dec="${r.id}">
         <div class="dc-top">
           <div style="min-width:0;flex:1;">
-            <div class="dc-drug">${esc(r.drug_name || "Regulatory Item")}</div>
-            <div class="dc-meta">
-              ${r.manufacturer_name ? `<span>${esc(r.manufacturer_name)}</span><span>&middot;</span>` : ""}
-              <span>${esc(r.committee_code || r.committee_name || "CDSCO")}${r.subdivision_name ? " (" + esc(r.subdivision_name.replace(/^SEC\s*/i, "")) + ")" : ""}</span>
-              <span>&middot;</span>
-              <span>${esc(r.meeting_date || "Date N/A")}</span>
-            </div>
+            <div class="dc-drug">${esc(drug)}</div>
+            <div class="dc-meta">${metaParts.map((p) => `<span>${esc(p)}</span>`).join("<span>&middot;</span>")}</div>
           </div>
           <span class="badge ${st.cls}">${esc(st.text)}</span>
         </div>
 
-        ${r.fdc_composition ? `<div class="text-xs muted"><strong style="color:var(--ink-700);">FDC:</strong> ${esc(r.fdc_composition)}</div>` : ""}
         <div class="dc-summary">${esc(snippet)}</div>
 
         <div class="dc-foot">
-          <button class="btn-link" data-open-timeline="${esc(r.drug_name || "")}" onclick="event.stopPropagation()">Timeline</button>
+          <button class="btn-link" data-open-timeline="${esc(drug)}" onclick="event.stopPropagation()">Timeline</button>
           <div class="row-wrap" style="gap:6px;">
             ${
               r.original_pdf_url
@@ -61,80 +94,44 @@ window.OverviewView = (() => {
   }
 
   async function render(container) {
-    container.innerHTML = `<div class="loading-box">Loading CDSCO feed...</div>`;
-    const [ov, approvedMeta] = await Promise.all([
-      CDSCOApi.getOverview(),
-      CDSCOApi.getApprovedSignals({ limit: 1 }).catch(() => ({ total: 0, unique_drugs: 0 })),
-    ]);
-    const k = ov.kpis;
-
-    const approvedBadge = document.getElementById("navApprovedCount");
-    if (approvedBadge && approvedMeta.unique_drugs > 0) {
-      approvedBadge.textContent = approvedMeta.unique_drugs;
-      approvedBadge.classList.remove("hidden");
-    }
-
     container.innerHTML = `
       <div class="stack">
-        <!-- Quick-Browse Category Shelf (Zomato Style) -->
+        <!-- Quick-Browse Category Shelf -->
         <section>
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">What are you looking for?</h2>
-              <p class="section-sub">${k.extracted_documents.toLocaleString()} of ${k.total_documents.toLocaleString()} CDSCO PDFs indexed &middot; ${k.total_decisions.toLocaleString()} decisions</p>
-            </div>
-            <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export All (.xlsx)</a>
-          </div>
-
           <div class="shelf-grid">
             <button class="shelf-tile" id="tileApproved">
               <div class="tile-orb orb-green">&#10003;</div>
-              <div>
-                <div class="tile-title">Approved Drugs</div>
-                <div class="tile-stat">${approvedMeta.unique_drugs} drugs &middot; Phase IV &amp; III</div>
-              </div>
+              <div class="tile-title">Approved Drugs</div>
             </button>
             <button class="shelf-tile" id="tileAllDrugs">
               <div class="tile-orb">&#128138;</div>
-              <div>
-                <div class="tile-title">All Drugs A&ndash;Z</div>
-                <div class="tile-stat">${k.unique_drugs.toLocaleString()} indexed drugs</div>
-              </div>
+              <div class="tile-title">All Drugs A&ndash;Z</div>
             </button>
             <button class="shelf-tile" id="tileSec">
               <div class="tile-orb orb-red">&#9877;</div>
-              <div>
-                <div class="tile-title">SEC Decisions</div>
-                <div class="tile-stat">Latest committee minutes</div>
-              </div>
+              <div class="tile-title">SEC Decisions</div>
             </button>
             <button class="shelf-tile" id="tileProhibitions">
               <div class="tile-orb orb-ink">&#9940;</div>
-              <div>
-                <div class="tile-title">Prohibitions</div>
-                <div class="tile-stat">Banned &amp; not recommended</div>
-              </div>
+              <div class="tile-title">Prohibitions</div>
             </button>
             <button class="shelf-tile" id="tileManufacturers">
               <div class="tile-orb">&#127981;</div>
-              <div>
-                <div class="tile-title">Companies</div>
-                <div class="tile-stat">${k.unique_manufacturers.toLocaleString()} manufacturers</div>
-              </div>
+              <div class="tile-title">Companies</div>
             </button>
           </div>
         </section>
 
-        <!-- Quick-Filtered Live Feed -->
+        <!-- Filtered Live Feed -->
         <section>
           <div class="section-head">
-            <h2 class="section-title">Recent Regulatory Activity</h2>
-            <button class="btn-link" id="seeAllFeedLink">Explore all &rarr;</button>
+            <h2 class="section-title">Recent Decisions</h2>
+            <button class="btn-link" id="seeAllFeedLink">View all</button>
           </div>
 
           <div class="pill-bar" id="homeFeedPills" style="margin-bottom:16px;">
-            <button class="pill ${activeFeedFilter === "approvals" ? "active" : ""}" data-feed="approvals">Recent Approvals</button>
-            <button class="pill ${activeFeedFilter === "latest" ? "active" : ""}" data-feed="latest">Latest Decisions</button>
+            <button class="pill ${activeFeedFilter === "approvals" ? "active" : ""}" data-feed="approvals">Approved</button>
+            <button class="pill ${activeFeedFilter === "latest" ? "active" : ""}" data-feed="latest">Latest</button>
             <button class="pill ${activeFeedFilter === "phase4" ? "active" : ""}" data-feed="phase4">Phase IV / PMS</button>
             <button class="pill ${activeFeedFilter === "phase3" ? "active" : ""}" data-feed="phase3">Phase III Cleared</button>
             <button class="pill ${activeFeedFilter === "SEC" ? "active" : ""}" data-feed="SEC">SEC</button>
@@ -143,15 +140,15 @@ window.OverviewView = (() => {
           </div>
 
           <div id="homeFeedGrid" class="decision-grid">
-            <div class="loading-box" style="grid-column:1/-1;">Loading decisions...</div>
+            <div class="loading-box" style="grid-column:1/-1;">Loading...</div>
           </div>
         </section>
 
-        <!-- Analytics Folded Away Until Needed (Zero Cognitive Clutter) -->
+        <!-- Folded Analytics -->
         <details class="soft-fold" id="analyticsFold">
-          <summary>Archive Breakdown &amp; Activity Charts</summary>
+          <summary>Analytics</summary>
           <div id="analyticsChartsArea" style="margin-top:20px;">
-            <div class="muted text-sm">Loading charts...</div>
+            <div class="muted text-sm">Loading...</div>
           </div>
         </details>
       </div>
@@ -182,7 +179,7 @@ window.OverviewView = (() => {
         }
 
         if (!rows.length) {
-          feedGrid.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No records found for this filter yet.</div></div>`;
+          feedGrid.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No records found.</div></div>`;
           return;
         }
         feedGrid.innerHTML = rows.map(renderDecisionCard).join("");
@@ -190,10 +187,7 @@ window.OverviewView = (() => {
           el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-open-dec"))));
         });
         feedGrid.querySelectorAll("[data-open-timeline]").forEach((el) => {
-          el.addEventListener("click", () => {
-            const drug = el.getAttribute("data-open-timeline");
-            window.CDSCOApp.navigate("timeline", { query: drug });
-          });
+          el.addEventListener("click", () => window.CDSCOApp.navigate("timeline", { query: el.getAttribute("data-open-timeline") }));
         });
       } catch (err) {
         feedGrid.innerHTML = `<div class="alert alert-danger" style="grid-column:1/-1;">${esc(err.message)}</div>`;
@@ -241,11 +235,11 @@ window.OverviewView = (() => {
             <div id="chartMonthly"></div>
           </div>
           <div>
-            <div class="field-label" style="margin-bottom:12px;">Top SEC Subdivisions</div>
+            <div class="field-label" style="margin-bottom:12px;">SEC Subdivisions</div>
             <div id="chartSubdiv"></div>
           </div>
           <div>
-            <div class="field-label" style="margin-bottom:12px;">By Decision Outcome</div>
+            <div class="field-label" style="margin-bottom:12px;">Outcomes</div>
             <div id="chartClass"></div>
           </div>
         </div>
@@ -259,5 +253,5 @@ window.OverviewView = (() => {
     await loadFeed(activeFeedFilter);
   }
 
-  return { render, renderDecisionCard, shortStatusLabel };
+  return { render, renderDecisionCard, shortStatusLabel, displayDrugAndMfr };
 })();

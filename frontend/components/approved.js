@@ -1,4 +1,4 @@
-/* Dedicated Approved Drugs View — Phase IV / PMS & Phase III Cleared */
+/* Approved Drugs View — Clean Phase IV / PMS & Phase III Cleared Directory */
 
 window.ApprovedView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -15,37 +15,33 @@ window.ApprovedView = (() => {
       <div class="stack">
         <div class="card card-compact">
           <div class="section-head" style="margin-bottom:12px;">
-            <div>
-              <h2 class="section-title">Approved Drugs</h2>
-              <p class="section-sub" id="approvedSubtitle">Phase IV / Post-Marketing Surveillance &amp; Phase III Cleared records across all indexed CDSCO documents</p>
-            </div>
+            <h2 class="section-title">Approved Drugs</h2>
             <a class="btn btn-outline btn-sm" id="exportApprovedBtn" href="/api/export/approved/xlsx">Export Excel</a>
           </div>
 
           <div class="row-wrap" style="justify-content:space-between;gap:12px;">
             <div class="pill-bar" id="approvedPills">
-              <button class="pill ${state.signal === "all" ? "active" : ""}" data-sig="all">All Approved</button>
+              <button class="pill ${state.signal === "all" ? "active" : ""}" data-sig="all">All</button>
               <button class="pill ${state.signal === "phase4_pms" ? "active" : ""}" data-sig="phase4_pms">Phase IV / PMS</button>
               <button class="pill ${state.signal === "phase3_cleared" ? "active" : ""}" data-sig="phase3_cleared">Phase III Cleared</button>
             </div>
             <input type="text" id="approvedSearchInput" class="input" style="max-width:280px;height:36px;"
-              value="${esc(state.q)}" placeholder="Filter drug or company..." />
+              value="${esc(state.q)}" placeholder="Filter drug or company" />
           </div>
         </div>
 
         <div id="approvedGrid" class="decision-grid">
-          <div class="loading-box" style="grid-column:1/-1;">Scanning indexed documents...</div>
+          <div class="loading-box" style="grid-column:1/-1;">Loading...</div>
         </div>
       </div>
     `;
 
     const gridEl = document.getElementById("approvedGrid");
-    const subEl = document.getElementById("approvedSubtitle");
     const inputEl = document.getElementById("approvedSearchInput");
     const exportBtn = document.getElementById("exportApprovedBtn");
 
     async function load() {
-      gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading approved drugs...</div>`;
+      gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading...</div>`;
       exportBtn.href = `/api/export/approved/xlsx${CDSCOApi.qs({ signal: state.signal, q: state.q })}`;
       try {
         const data = await CDSCOApi.getApprovedSignals({
@@ -53,16 +49,9 @@ window.ApprovedView = (() => {
           q: state.q,
           limit: 300,
         });
-        subEl.textContent = `${data.unique_drugs} drugs across ${data.unique_documents} CDSCO PDFs · ${data.phase4_pms_count} Phase IV/PMS · ${data.phase3_cleared_count} Phase III Cleared`;
-
-        const navBadge = document.getElementById("navApprovedCount");
-        if (navBadge && state.signal === "all" && !state.q) {
-          navBadge.textContent = data.unique_drugs;
-          navBadge.classList.remove("hidden");
-        }
 
         if (!data.results.length) {
-          gridEl.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No matching approved drugs found.</div></div>`;
+          gridEl.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No matching drugs found.</div></div>`;
           return;
         }
 

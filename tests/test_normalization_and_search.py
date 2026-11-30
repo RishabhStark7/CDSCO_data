@@ -193,3 +193,52 @@ def test_single_ingredient_four_categories_synonyms_and_salt_separation(temp_db:
     assert res_met["categories"]["exact_single_ingredient"][0]["drug_name"] == "Metformin"
     assert len(res_met["categories"]["related_chemical_forms"]) == 1
     assert res_met["categories"]["related_chemical_forms"][0]["drug_name"] == "Metformin Hydrochloride"
+
+
+def test_drug_search_excludes_unrelated_body_ddi_mentions(temp_db: DatabaseManager):
+    """Searching for Ketoconazole must NOT return a Metformin record that only mentions ketoconazole in a CYP3A4 DDI note."""
+    repo = RegulatoryRepository(temp_db)
+    with temp_db.transaction() as conn:
+        doc_id, doc_uid, _ = repo.upsert_document(
+            conn,
+            {
+                "title": "Test IND & SEC Minutes",
+                "committee_code": "SEC",
+                "meeting_date": "2026-08-10",
+                "source_url": "https://cdsco.gov.in/test/keto_ddi.pdf",
+                "processing_status": "extracted",
+            },
+        )
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-08-10",
+                "agenda_number": "1",
+                "drug_name": "Ketoconazole 2% Cream",
+                "exact_recommendation": "Committee recommended permission to conduct BE study for Ketoconazole 2% Cream.",
+                "decision_classification": "Permission Recommended",
+            },
+        )
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "IND",
+                "committee_name": "IND Committee",
+                "meeting_date": "2019-06-10",
+                "agenda_number": "4",
+                "drug_name": "Metformin",
+                "exact_recommendation": "Exposure to Remogliflozin increased < 2-fold when dosed with ketoconazole (CYP3A4 inhibitor). Recommended FDC Remogliflozin + Metformin.",
+                "decision_classification": "Permission Recommended",
+            },
+        )
+
+    engine = RegulatorySearchEngine(temp_db)
+    res = engine.search("ketoconazole", mode="auto")
+    names = [r["drug_name"] for r in res["results"]]
+    assert names == ["Ketoconazole 2% Cream"]

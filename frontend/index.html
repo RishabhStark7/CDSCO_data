@@ -5,38 +5,35 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>CDSCO Regulatory Intelligence Engine</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=3.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=3.1" />
 </head>
 <body>
-  <!-- Zomato-Style Sticky Tactile Top Header -->
+  <!-- Clean Zomato-Style Sticky Top Header -->
   <header class="site-header">
     <div class="header-inner">
-      <button class="brand-btn" id="brandHomeBtn" aria-label="Go to Home">
+      <button class="brand-btn" id="brandHomeBtn" aria-label="Home">
         <span class="brand-stamp">CDSCO</span>
-        <div>
-          <div class="brand-name">RegIntel</div>
-          <div class="brand-tagline">Drug Approvals &amp; Committees</div>
-        </div>
+        <span class="brand-name">RegIntel</span>
       </button>
 
-      <!-- Always-Accessible Top Search Pill -->
+      <!-- Always-Accessible Top Search Bar -->
       <div class="header-search" id="globalSearchBar">
         <span class="search-lead-icon" aria-hidden="true">&#128269;</span>
         <input type="text" id="globalQuickSearch" class="quick-search-input"
-          placeholder="Search any drug, FDC (A + B), or manufacturer..." autocomplete="off" />
+          placeholder="Search drug, FDC (A + B), or manufacturer" autocomplete="off" />
         <button class="btn btn-primary btn-search-go" id="globalSearchBtn">Search</button>
         <div class="autocomplete-list hidden" id="globalAcList"></div>
       </div>
 
       <div class="header-actions">
-        <button class="sync-chip" id="headerSyncChip" title="Archive status &amp; updates">
+        <button class="sync-chip" id="headerSyncChip" title="Sync &amp; Settings">
           <span class="dot dot-idle" id="headerSyncDot"></span>
-          <span id="headerSyncText">Ready</span>
+          <span id="headerSyncText">Synced</span>
         </button>
       </div>
     </div>
 
-    <!-- Clean 5-Tab Navigation Bar (Low Cognitive Load) -->
+    <!-- Clean 5-Tab Navigation Bar (Zero Number Clutter) -->
     <div class="tab-bar-wrap">
       <nav class="tab-bar" id="navList" aria-label="Main Navigation">
         <button class="nav-tab active" data-view="overview">
@@ -45,12 +42,11 @@
         </button>
         <button class="nav-tab" data-view="approved">
           <span class="nav-tab-icon">&#10003;</span>
-          <span>Approved Drugs</span>
-          <span class="nav-count hidden" id="navApprovedCount">0</span>
+          <span>Approved</span>
         </button>
         <button class="nav-tab" data-view="search">
           <span class="nav-tab-icon">&#128269;</span>
-          <span>Search &amp; A&ndash;Z</span>
+          <span>Search</span>
         </button>
         <button class="nav-tab" data-view="companies">
           <span class="nav-tab-icon">&#127963;</span>
@@ -59,13 +55,12 @@
         <button class="nav-tab" data-view="updates">
           <span class="nav-tab-icon">&#8635;</span>
           <span>Sync &amp; Settings</span>
-          <span class="nav-count hidden" id="navPendingBadge">0</span>
         </button>
       </nav>
     </div>
   </header>
 
-  <!-- Subtle Sync Status Strip (Hidden unless active/finished) -->
+  <!-- Subtle Sync Status Strip (Hidden unless active) -->
   <div class="sync-progress-bar hidden" id="updateBanner">
     <div class="sync-progress-inner">
       <span id="updateBannerText"></span>
@@ -75,7 +70,7 @@
 
   <!-- Main Workspace -->
   <main class="content" id="viewContainer">
-    <div class="loading-box">Loading regulatory records...</div>
+    <div class="loading-box">Loading...</div>
   </main>
 
   <!-- Decision Detail Modal -->
@@ -92,50 +87,48 @@
     </div>
   </div>
 
-  <!-- Persistent Floating Skeuomorphic Ask AI Button (Closed by Default) -->
+  <!-- Floating Ask AI Button (Closed by Default) -->
   <button class="chat-fab" id="chatFab" aria-label="Ask AI">
     <span>Ask AI</span>
     <span class="dot dot-idle" id="chatFabDot"></span>
   </button>
 
-  <section class="chat-drawer hidden" id="chatDrawer" aria-label="Regulatory AI Assistant">
+  <section class="chat-drawer hidden" id="chatDrawer" aria-label="Ask AI">
     <div class="chat-drawer-header">
       <div>
-        <div class="chat-drawer-title">Ask Regulatory AI</div>
-        <div class="chat-drawer-sub" id="chatDrawerStatus">Checking local AI...</div>
+        <div class="chat-drawer-title">Ask AI</div>
+        <div class="chat-drawer-sub" id="chatDrawerStatus">Online</div>
       </div>
       <div class="row-wrap" style="gap:6px;">
-        <button class="btn-drawer-act" id="chatDrawerExpand" title="Open full screen">&#8599;</button>
+        <button class="btn-drawer-act" id="chatDrawerExpand" title="Expand">&#8599;</button>
         <button class="btn-drawer-act" id="chatDrawerClose" aria-label="Close">&times;</button>
       </div>
     </div>
     <div class="chat-drawer-chips" id="chatDrawerChips">
-      <button class="pill" data-q="List all drugs approved for Phase 4 PMS or Phase 3 cleared">Approved list</button>
+      <button class="pill" data-q="List all drugs approved for Phase 4 PMS or Phase 3 cleared">Approved drugs</button>
       <button class="pill" data-q="Is Vonoprazan approved?">Vonoprazan</button>
       <button class="pill" data-q="What did SEC recommend for Siponimod?">Siponimod</button>
     </div>
-    <div class="chat-drawer-messages" id="chatDrawerMessages">
-      <div class="muted text-xs" style="padding:8px;">Ask about drug approvals, Phase IV/PMS, FDCs, or committee recommendations.</div>
-    </div>
+    <div class="chat-drawer-messages" id="chatDrawerMessages"></div>
     <div class="chat-drawer-input-row">
-      <input type="text" id="chatDrawerInput" class="input" placeholder="Ask a question..." />
+      <input type="text" id="chatDrawerInput" class="input" placeholder="Ask about any drug or approval..." />
       <button class="btn btn-primary btn-sm" id="chatDrawerSend">Send</button>
     </div>
   </section>
 
   <!-- Locally Bundled Scripts -->
-  <script src="/static/js/api.js?v=3.0"></script>
-  <script src="/static/js/charts.js?v=3.0"></script>
-  <script src="/static/components/overview.js?v=3.0"></script>
-  <script src="/static/components/approved.js?v=3.0"></script>
-  <script src="/static/components/search.js?v=3.0"></script>
-  <script src="/static/components/manufacturers.js?v=3.0"></script>
-  <script src="/static/components/committees.js?v=3.0"></script>
-  <script src="/static/components/library.js?v=3.0"></script>
-  <script src="/static/components/timeline.js?v=3.0"></script>
-  <script src="/static/components/chatbot.js?v=3.0"></script>
-  <script src="/static/components/updates.js?v=3.0"></script>
-  <script src="/static/components/settings.js?v=3.0"></script>
-  <script src="/static/js/app.js?v=3.0"></script>
+  <script src="/static/js/api.js?v=3.1"></script>
+  <script src="/static/js/charts.js?v=3.1"></script>
+  <script src="/static/components/overview.js?v=3.1"></script>
+  <script src="/static/components/approved.js?v=3.1"></script>
+  <script src="/static/components/search.js?v=3.1"></script>
+  <script src="/static/components/manufacturers.js?v=3.1"></script>
+  <script src="/static/components/committees.js?v=3.1"></script>
+  <script src="/static/components/library.js?v=3.1"></script>
+  <script src="/static/components/timeline.js?v=3.1"></script>
+  <script src="/static/components/chatbot.js?v=3.1"></script>
+  <script src="/static/components/updates.js?v=3.1"></script>
+  <script src="/static/components/settings.js?v=3.1"></script>
+  <script src="/static/js/app.js?v=3.1"></script>
 </body>
 </html>

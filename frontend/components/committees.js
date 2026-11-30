@@ -1,10 +1,10 @@
-/* Committees Explorer — Clean Skeuomorphic Cards */
+/* Committees Explorer — Clean Zero-Clutter Cards */
 
 window.CommitteesView = (() => {
   const esc = window.CDSCOCharts.esc;
 
   async function render(container) {
-    container.innerHTML = `<div class="loading-box">Loading committees...</div>`;
+    container.innerHTML = `<div class="loading-box">Loading...</div>`;
     const data = await CDSCOApi.getCommittees();
 
     container.innerHTML = `
@@ -21,26 +21,21 @@ window.CommitteesView = (() => {
               </div>
             </div>
             <div class="text-xs muted" style="margin-bottom:12px;">
-              <strong style="color:var(--ink-900);">${c.document_count}</strong> PDFs &middot;
-              <strong style="color:var(--ink-900);">${c.decision_count}</strong> decisions
-              ${c.earliest_date ? ` &middot; ${esc(c.earliest_date)} to ${esc(c.latest_date)}` : ""}
+              ${c.document_count} PDFs &middot; ${c.decision_count} decisions
             </div>
 
             ${
               c.subdivisions && c.subdivisions.length
                 ? `
-              <div style="margin-top:8px;">
-                <div class="field-label">Therapeutic Subdivisions (${c.subdivisions.length})</div>
-                <div class="pill-bar" style="max-height:140px;overflow-y:auto;padding-bottom:4px;">
-                  ${c.subdivisions
-                    .map(
-                      (s) => `
-                    <button class="pill" style="height:28px;font-size:12px;padding:0 10px;" data-browse-comm="${esc(c.code)}" data-browse-sub="${esc(s.name)}">
-                      ${esc(s.name.replace(/^SEC\s*/i, ""))} (${s.decision_count})
-                    </button>`
-                    )
-                    .join("")}
-                </div>
+              <div class="pill-bar" style="max-height:132px;overflow-y:auto;padding-bottom:4px;">
+                ${c.subdivisions
+                  .map(
+                    (s) => `
+                  <button class="pill" style="height:28px;font-size:12px;padding:0 10px;" data-browse-comm="${esc(c.code)}" data-browse-sub="${esc(s.name)}">
+                    ${esc(s.name.replace(/^SEC\s*/i, ""))}
+                  </button>`
+                  )
+                  .join("")}
               </div>`
                 : ""
             }

@@ -500,28 +500,54 @@ class RegulatorySearchEngine:
                 identified_ingredients=[canon_name],
             )
 
-        # Unresolved single term -> search across drug name, manufacturer, application no, and FTS5
-        fts_ids = self._fts_decision_ids(conn, parsed.original_query)
-        like_ids = [
+        # Unresolved single term -> prioritize structured subject fields first so unrelated drugs
+        # mentioning the query only in a long body paragraph (e.g., CYP3A4 DDI study with ketoconazole
+        # inside a Metformin IND record) NEVER pollute drug search results!
+        primary_ids = [
             int(r["id"])
             for r in conn.execute(
                 """
                 SELECT id FROM decisions
                 WHERE LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%'
                    OR LOWER(COALESCE(brand_name,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(active_ingredients_text,'')) LIKE '%' || ? || '%'
+                   OR LOWER(COALESCE(fdc_composition,'')) LIKE '%' || ? || '%'
                    OR LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || ? || '%'
                    OR LOWER(COALESCE(application_number,'')) LIKE '%' || ? || '%'
-                   OR LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%'
-                   OR LOWER(COALESCE(exact_recommendation,'')) LIKE '%' || ? || '%'
+                   OR (
+                        TRIM(COALESCE(drug_name,'')) = ''
+                        AND LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%'
+                   )
                 """,
-                [q_norm] * 6,
+                [q_norm] * 7,
             ).fetchall()
         ]
-        merged_ids = list(dict.fromkeys(fts_ids + like_ids))
-        rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=merged_ids)
-        for r in rows:
-            r["match_category"] = "full_text"
-            r["match_label"] = "Regulatory Record Match"
+
+        if primary_ids:
+            merged_ids = list(dict.fromkeys(primary_ids))
+            rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=merged_ids)
+            for r in rows:
+                r["match_category"] = "subject_match"
+                r["match_label"] = "Drug / Subject Match"
+        else:
+            # Fallback to full-text only when zero direct subject matches exist
+            fts_ids = self._fts_decision_ids(conn, parsed.original_query)
+            like_ids = [
+                int(r["id"])
+                for r in conn.execute(
+                    """
+                    SELECT id FROM decisions
+                    WHERE LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%'
+                       OR LOWER(COALESCE(exact_recommendation,'')) LIKE '%' || ? || '%'
+                    """,
+                    [q_norm, q_norm],
+                ).fetchall()
+            ]
+            merged_ids = list(dict.fromkeys(fts_ids + like_ids))
+            rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=merged_ids)
+            for r in rows:
+                r["match_category"] = "full_text"
+                r["match_label"] = "Mentioned in Record"
         rows = _sort_decisions(rows, sort)
         return self._build_response(
             query=parsed.original_query,

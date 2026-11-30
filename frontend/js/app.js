@@ -1,4 +1,4 @@
-/* Main Application Controller — Zomato UX Routing, Clean Detail Modal & Persistent Ask AI */
+/* Main Application Controller — Clean Routing, Minimal Detail Modal & Ask AI */
 
 window.CDSCOApp = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -7,17 +7,16 @@ window.CDSCOApp = (() => {
   let pollHandle = null;
   let lastBannerMsg = "";
 
-  /* Unified Companies & Docs View (Manufacturers | Committees | PDF Library) */
   const CompaniesHubView = {
     async render(container, opts = {}) {
       if (opts && opts.tab) companiesSubTab = opts.tab;
       container.innerHTML = `
         <div class="stack">
-          <div class="row-wrap" style="justify-content:space-between;">
+          <div>
             <div class="segmented" id="companiesSeg">
-              <button class="seg-btn ${companiesSubTab === "manufacturers" ? "active" : ""}" data-ctab="manufacturers">Manufacturers</button>
+              <button class="seg-btn ${companiesSubTab === "manufacturers" ? "active" : ""}" data-ctab="manufacturers">Companies</button>
               <button class="seg-btn ${companiesSubTab === "committees" ? "active" : ""}" data-ctab="committees">Committees</button>
-              <button class="seg-btn ${companiesSubTab === "library" ? "active" : ""}" data-ctab="library">PDF Library</button>
+              <button class="seg-btn ${companiesSubTab === "library" ? "active" : ""}" data-ctab="library">PDFs</button>
             </div>
           </div>
           <div id="companiesSubArea"></div>
@@ -77,7 +76,7 @@ window.CDSCOApp = (() => {
         );
       } else if (viewName === "approved") {
         await viewMod.render(container, opts);
-      } else if (viewName === "companies" || viewName === "manufacturers" || viewName === "committees" || viewName === "library") {
+      } else if (["companies", "manufacturers", "committees", "library"].includes(viewName)) {
         const sub = opts.tab || (viewName === "committees" ? "committees" : viewName === "library" ? "library" : "manufacturers");
         await CompaniesHubView.render(container, { tab: sub });
       } else if (viewName === "timeline") {
@@ -86,7 +85,7 @@ window.CDSCOApp = (() => {
         await viewMod.render(container);
       }
     } catch (err) {
-      container.innerHTML = `<div class="alert alert-danger">Failed loading view: ${esc(err.message)}</div>`;
+      container.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
     }
   }
 
@@ -97,7 +96,7 @@ window.CDSCOApp = (() => {
     const subEl = document.getElementById("modalSubtitle");
 
     backdrop.classList.remove("hidden");
-    body.innerHTML = `<div class="loading-box">Loading record...</div>`;
+    body.innerHTML = `<div class="loading-box">Loading...</div>`;
 
     try {
       const [dec, opts] = await Promise.all([
@@ -106,24 +105,26 @@ window.CDSCOApp = (() => {
       ]);
 
       const st = OverviewView.shortStatusLabel(dec);
-      titleEl.textContent = dec.drug_name || "Regulatory Decision";
-      subEl.textContent = `${dec.committee_name}${dec.subdivision_name ? " (" + dec.subdivision_name.replace(/^SEC\s*/i, "") + ")" : ""} · ${dec.meeting_date || "Date N/A"}${dec.agenda_number ? " · Agenda " + dec.agenda_number : ""}`;
+      const { drug, mfr } = OverviewView.displayDrugAndMfr(dec);
+      titleEl.textContent = drug;
+      subEl.textContent = [
+        dec.committee_name,
+        dec.meeting_date || "",
+        st.basis,
+      ].filter(Boolean).join(" · ");
 
       body.innerHTML = `
         <div class="row-wrap" style="justify-content:space-between;margin-bottom:20px;">
+          <span class="badge ${st.cls}">${esc(st.text)}</span>
           <div class="row-wrap">
-            <span class="badge ${st.cls}">${esc(st.text)}</span>
-            ${dec.decision_classification && st.text !== dec.decision_classification ? `<span class="badge badge-slate">${esc(dec.decision_classification)}</span>` : ""}
-          </div>
-          <div class="row-wrap">
-            ${dec.drug_name ? `<button class="btn btn-outline btn-xs" id="modalTimelineBtn">Drug Timeline</button>` : ""}
-            ${dec.original_pdf_url ? `<a class="btn btn-primary btn-xs" href="${esc(dec.original_pdf_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF${dec.source_page_number ? " p." + dec.source_page_number : ""}</a>` : ""}
+            <button class="btn btn-outline btn-xs" id="modalTimelineBtn">Timeline</button>
+            ${dec.original_pdf_url ? `<a class="btn btn-primary btn-xs" href="${esc(dec.original_pdf_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF</a>` : ""}
             ${dec.document_id ? `<a class="btn btn-outline btn-xs" href="/api/documents/${dec.document_id}/pdf" target="_blank">Local PDF</a>` : ""}
           </div>
         </div>
 
         <div style="margin-bottom:20px;">
-          <div class="field-label">Committee Recommendation</div>
+          <div class="field-label">Recommendation</div>
           <div class="rec-box">${esc(dec.exact_recommendation)}</div>
         </div>
 
@@ -134,25 +135,23 @@ window.CDSCOApp = (() => {
         }
 
         <div class="detail-grid">
-          <div class="detail-kv"><div class="k">Manufacturer / Applicant</div><div class="v">${esc(dec.manufacturer_name || "—")}</div></div>
-          <div class="detail-kv"><div class="k">Active Ingredients</div><div class="v">${esc(dec.active_ingredients_text || "—")}</div></div>
+          <div class="detail-kv"><div class="k">Company</div><div class="v">${esc(mfr || "—")}</div></div>
+          <div class="detail-kv"><div class="k">Ingredients</div><div class="v">${esc(dec.active_ingredients_text || "—")}</div></div>
           <div class="detail-kv"><div class="k">Strength &amp; Form</div><div class="v">${esc([dec.brand_name, dec.strength, dec.dosage_form, dec.route].filter(Boolean).join(" · ") || "—")}</div></div>
           <div class="detail-kv"><div class="k">Application No.</div><div class="v mono">${esc(dec.application_number || "—")}</div></div>
-          <div class="detail-kv"><div class="k">Meeting Date &amp; No.</div><div class="v">${esc(dec.meeting_date || "—")}${dec.meeting_number ? " (" + esc(dec.meeting_number) + ")" : ""}</div></div>
-          <div class="detail-kv"><div class="k">Gazette / Final Verification</div><div class="v">${esc(dec.final_regulatory_action || dec.verified_regulatory_status || "—")}</div></div>
         </div>
 
         ${
           dec.historical_references && dec.historical_references.length
             ? `
           <div style="margin-bottom:20px;">
-            <div class="field-label">Past Meetings Referenced (${dec.historical_references.length})</div>
+            <div class="field-label">Referenced Meetings</div>
             <div class="stack" style="gap:8px;">
               ${dec.historical_references
                 .map(
                   (rf) => `
                 <div class="notice-well" style="padding:12px 14px;">
-                  <div class="text-xs"><strong>${esc(rf.referenced_committee || "Previous Meeting")}</strong> (${esc(rf.referenced_meeting_date || "Date N/A")})</div>
+                  <div class="text-xs"><strong>${esc(rf.referenced_committee || "Past Meeting")}</strong>${rf.referenced_meeting_date ? " &middot; " + esc(rf.referenced_meeting_date) : ""}</div>
                   <div class="text-xs muted" style="margin-top:4px;">${esc(rf.reference_excerpt)}</div>
                 </div>`
                 )
@@ -163,49 +162,46 @@ window.CDSCOApp = (() => {
         }
 
         <details class="soft-fold">
-          <summary>Edit or Verify Record</summary>
+          <summary>Edit Record</summary>
           <div class="grid-2" style="margin-top:14px;">
             <div>
-              <label class="field-label">Drug / Product Name</label>
+              <label class="field-label">Drug</label>
               <input type="text" id="editDrug" class="input" value="${esc(dec.drug_name || "")}" />
             </div>
             <div>
-              <label class="field-label">Manufacturer</label>
+              <label class="field-label">Company</label>
               <input type="text" id="editMfr" class="input" value="${esc(dec.manufacturer_name || "")}" />
             </div>
             <div>
-              <label class="field-label">Classification</label>
+              <label class="field-label">Outcome</label>
               <select id="editClass" class="select">
                 ${opts.classifications.map((c) => `<option value="${esc(c)}" ${dec.decision_classification === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
               </select>
             </div>
             <div>
-              <label class="field-label">Verified Status</label>
+              <label class="field-label">Verification</label>
               <input type="text" id="editVerifStatus" class="input" value="${esc(dec.verified_regulatory_status || "")}" />
             </div>
             <div>
-              <label class="field-label">Final Regulatory Action (if Gazette verified)</label>
+              <label class="field-label">Gazette Action</label>
               <input type="text" id="editFinalAction" class="input" value="${esc(dec.final_regulatory_action || "")}" />
             </div>
             <div>
-              <label class="field-label">Note / Reason</label>
-              <input type="text" id="editReason" class="input" placeholder="e.g. Verified from PDF" />
+              <label class="field-label">Note</label>
+              <input type="text" id="editReason" class="input" />
             </div>
           </div>
           <div class="row-wrap" style="margin-top:14px;">
-            <button class="btn btn-primary btn-sm" id="saveCorrectionBtn">Save Correction</button>
+            <button class="btn btn-primary btn-sm" id="saveCorrectionBtn">Save</button>
             <span id="editMsg" class="text-xs"></span>
           </div>
         </details>
       `;
 
-      const tlBtn = document.getElementById("modalTimelineBtn");
-      if (tlBtn) {
-        tlBtn.addEventListener("click", () => {
-          backdrop.classList.add("hidden");
-          navigate("timeline", { query: dec.drug_name });
-        });
-      }
+      document.getElementById("modalTimelineBtn").addEventListener("click", () => {
+        backdrop.classList.add("hidden");
+        navigate("timeline", { query: drug });
+      });
 
       document.getElementById("saveCorrectionBtn").addEventListener("click", async () => {
         const msg = document.getElementById("editMsg");
@@ -254,37 +250,26 @@ window.CDSCOApp = (() => {
       if (text) {
         text.textContent =
           st.status === "running"
-            ? `Syncing ${st.progress_percent || 0}%`
+            ? "Syncing"
             : st.status === "offline"
             ? "Offline"
             : "Synced";
       }
 
-      if (st.status === "running" || (st.status === "completed" && st.completed_at && lastBannerMsg !== st.completed_at)) {
+      if (st.status === "running" && st.message) {
         if (bannerText) bannerText.textContent = st.message;
         if (banner) banner.classList.remove("hidden");
-        if (st.status === "completed") {
-          lastBannerMsg = st.completed_at;
-          if (currentView === "updates") UpdatesView.render(document.getElementById("viewContainer"));
-        } else if (st.status === "running" && currentView === "updates") {
-          if (UpdatesView.updateLiveBar) UpdatesView.updateLiveBar(st);
+        if (currentView === "updates" && UpdatesView.updateLiveBar) {
+          UpdatesView.updateLiveBar(st);
         }
-      }
-
-      const ov = await CDSCOApi.getOverview();
-      const pending = ov.kpis.pending_reviews || 0;
-      const badge = document.getElementById("navPendingBadge");
-      if (badge) {
-        if (pending > 0) {
-          badge.textContent = pending;
-          badge.classList.remove("hidden");
-        } else {
-          badge.classList.add("hidden");
-        }
+      } else if (st.status === "completed" && st.completed_at && lastBannerMsg !== st.completed_at) {
+        lastBannerMsg = st.completed_at;
+        if (banner) banner.classList.add("hidden");
+        if (currentView === "updates") UpdatesView.render(document.getElementById("viewContainer"));
       }
 
       clearTimeout(pollHandle);
-      pollHandle = setTimeout(pollUpdateStatus, st.status === "running" ? 4000 : 30000);
+      pollHandle = setTimeout(pollUpdateStatus, st.status === "running" ? 5000 : 30000);
     } catch (_) {
       clearTimeout(pollHandle);
       pollHandle = setTimeout(pollUpdateStatus, 15000);
@@ -314,10 +299,9 @@ window.CDSCOApp = (() => {
     async function refreshDrawerStatus() {
       try {
         const st = await CDSCOApi.getChatStatus();
-        subEl.textContent = st.available && st.model_installed
-          ? `Local AI · ${st.configured_model}`
-          : "Local database search";
-        dotEl.className = `dot ${st.available && st.model_installed ? "dot-idle" : "dot-offline"}`;
+        const ready = Boolean(st.available && st.model_installed);
+        subEl.textContent = ready ? "Online" : "Search mode";
+        dotEl.className = `dot ${ready ? "dot-idle" : "dot-offline"}`;
       } catch (_) {}
     }
 
@@ -341,7 +325,7 @@ window.CDSCOApp = (() => {
             .map(
               (c) => `
               <div class="row-wrap" style="justify-content:space-between;background:var(--well-bottom);padding:6px 10px;border-radius:8px;font-size:11px;margin-top:6px;">
-                <span><strong>${esc(c.drug_name || "Item")}</strong> (${esc(c.meeting_date || "N/A")})</span>
+                <span><strong>${esc(c.drug_name || "Record")}</strong> (${esc(c.meeting_date || "—")})</span>
                 <span class="row-wrap" style="gap:4px;">
                   <button class="btn btn-outline btn-xs" data-dr-dec="${c.decision_id}">Details</button>
                   ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
@@ -364,7 +348,7 @@ window.CDSCOApp = (() => {
 
           return `
             <div class="chat-bubble bot text-xs" style="padding:10px 12px;">
-              <div style="margin-bottom:6px;"><span class="badge ${stBadge}">${esc(st.status_category || "Status")}</span></div>
+              <div style="margin-bottom:6px;"><span class="badge ${stBadge}">${esc(st.is_inferred_approved ? "Approved" : (st.status_category || "Status"))}</span></div>
               <div>${fmt(d.answer)}</div>
               ${confBtn}${cites}${extHtml}
             </div>`;
@@ -471,7 +455,7 @@ window.CDSCOApp = (() => {
             .map(
               (s) => `
               <div class="ac-item" data-val="${esc(s.label)}">
-                <div><strong>${esc(s.label)}</strong> <span class="text-xs muted">${esc(s.detail)}</span></div>
+                <div><strong>${esc(s.label)}</strong></div>
                 <span class="ac-type">${esc(s.type)}</span>
               </div>`
             )
