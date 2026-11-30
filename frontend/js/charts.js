@@ -1,11 +1,6 @@
-/* Local zero-dependency SVG/HTML chart renderers (Zomato Crimson & Approval Green) */
+/* Focused Telemetry Chart Moment + Editorial Text Reflow (unslop-calibrated) */
 
 window.CDSCOCharts = (() => {
-  const PALETTE = [
-    "#e23744", "#267e3e", "#57534e", "#c87412", "#244f8c",
-    "#78716c", "#b42318", "#1d6431", "#a15c07", "#44403c",
-  ];
-
   function esc(s) {
     return String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -29,7 +24,7 @@ window.CDSCOCharts = (() => {
 
   /** Reflow narrow PDF column text into clean, full-width, consistently formatted paragraphs & list items. */
   function formatRegulatoryHtml(raw) {
-    if (!raw) return `<p class="muted">Not available.</p>`;
+    if (!raw) return `<p class="muted">Not available</p>`;
     const normalized = String(raw)
       .replace(/\r\n?/g, "\n")
       .replace(/([A-Za-z])-\s*\n\s*([a-z])/g, "$1$2");
@@ -78,7 +73,7 @@ window.CDSCOCharts = (() => {
     }
     flush();
 
-    if (!blocks.length) return `<p class="muted">Not available.</p>`;
+    if (!blocks.length) return `<p class="muted">Not available</p>`;
 
     return blocks
       .map((b) =>
@@ -89,74 +84,136 @@ window.CDSCOCharts = (() => {
       .join("");
   }
 
-  function renderHorizontalBars(container, data, colorOverride = null) {
+  /** Ranked list with thin quiet graphite bars (lead item carries accent). */
+  function renderHorizontalBars(container, data, highlightFirst = true) {
     if (!container) return;
     if (!data || !data.length) {
-      container.innerHTML = `<div class="muted text-sm" style="padding:12px 0;">No data yet.</div>`;
+      container.innerHTML = `<div class="muted text-sm" style="padding:12px 0;">No data available</div>`;
       return;
     }
     const maxVal = Math.max(...data.map((d) => d.value), 1);
     container.innerHTML = data
-      .slice(0, 8)
+      .slice(0, 7)
       .map((item, idx) => {
-        const pct = Math.max(5, Math.round((item.value / maxVal) * 100));
-        const col = colorOverride || PALETTE[idx % PALETTE.length];
+        const pct = Math.max(4, Math.round((item.value / maxVal) * 100));
+        const col = highlightFirst && idx === 0 ? "#c92a38" : "#a3a3a3";
         return `
           <div class="bar-row" title="${esc(item.label)}: ${item.value}">
             <div class="bar-label">${esc(item.label)}</div>
             <div class="bar-track">
-              <div class="bar-fill" style="width:${pct}%;background:linear-gradient(180deg, ${col} 0%, ${col}dd 100%);"></div>
+              <div class="bar-fill" style="width:${pct}%;background:${col};"></div>
             </div>
-            <div class="bar-val">${item.value}</div>
+            <div class="bar-val">${item.value.toLocaleString()}</div>
           </div>
         `;
       })
       .join("");
   }
 
+  /** Primary Telemetry Chart Moment: muted graphite grid, mono labels, neutral bars + focused crimson accent on peak/latest period and smooth trend curve. */
   function renderMonthlyColumns(container, data) {
     if (!container) return;
     if (!data || !data.length) {
-      container.innerHTML = `<div class="muted text-sm" style="padding:12px 0;">No dated activity yet.</div>`;
+      container.innerHTML = `<div class="muted text-sm" style="padding:16px 0;">No dated activity yet</div>`;
       return;
     }
-    const slice = data.slice(-10);
+    const slice = data.slice(-12);
     const maxVal = Math.max(...slice.map((d) => d.value), 1);
-    const w = 520;
-    const h = 200;
-    const padL = 24;
-    const padB = 34;
-    const padT = 22;
-    const plotW = w - padL - 12;
-    const plotH = h - padT - padB;
-    const barGap = 10;
-    const barW = Math.max(18, Math.floor((plotW - barGap * slice.length) / slice.length));
+    const yStep = Math.ceil(maxVal / 4 / 50) * 50 || Math.ceil(maxVal / 4) || 1;
+    const yMax = Math.max(yStep * 4, maxVal);
 
-    const bars = slice
-      .map((d, i) => {
-        const bh = Math.max(6, Math.round((d.value / maxVal) * plotH));
-        const x = padL + i * (barW + barGap) + 4;
-        const y = padT + (plotH - bh);
+    const w = 720;
+    const h = 280;
+    const padL = 44;
+    const padR = 16;
+    const padT = 24;
+    const padB = 36;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const barGap = 12;
+    const barW = Math.max(20, Math.floor((plotW - barGap * (slice.length - 1)) / slice.length));
+
+    // Identify peak and latest indices for focused color
+    let peakIdx = 0;
+    slice.forEach((d, i) => {
+      if (d.value >= slice[peakIdx].value) peakIdx = i;
+    });
+    const latestIdx = slice.length - 1;
+
+    // Horizontal muted graphite gridlines
+    const gridLines = [0, 1, 2, 3, 4]
+      .map((step) => {
+        const val = step * yStep;
+        const y = padT + plotH - (val / yMax) * plotH;
         return `
-          <rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="6" fill="url(#zBarGrad)">
-            <title>${esc(d.label)}: ${d.value}</title>
-          </rect>
-          <text x="${x + barW / 2}" y="${y - 6}" text-anchor="middle" font-size="11" font-weight="700" fill="#1c1917">${d.value}</text>
-          <text x="${x + barW / 2}" y="${h - 12}" text-anchor="middle" font-size="10.5" fill="#78716c">${esc(d.label)}</text>
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="rgba(23,23,23,0.07)" stroke-width="1"/>
+          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#737373">${val}</text>
         `;
       })
       .join("");
 
+    // Smooth SVG polyline + soft area gradient under the telemetry curve
+    const pts = slice.map((d, i) => {
+      const cx = padL + i * (barW + barGap) + barW / 2;
+      const cy = padT + plotH - (d.value / yMax) * plotH;
+      return { x: cx, y: cy, val: d.value, label: d.label };
+    });
+
+    let linePath = "";
+    let areaPath = "";
+    if (pts.length > 1) {
+      linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1];
+        const curr = pts[i];
+        const midX = ((prev.x + curr.x) / 2).toFixed(1);
+        linePath += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+      }
+      const baseY = (padT + plotH).toFixed(1);
+      areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY} L ${pts[0].x.toFixed(1)} ${baseY} Z`;
+    }
+
+    const bars = slice
+      .map((d, i) => {
+        const bh = Math.max(4, Math.round((d.value / yMax) * plotH));
+        const x = padL + i * (barW + barGap);
+        const y = padT + (plotH - bh);
+        const isFocus = i === latestIdx || i === peakIdx;
+        const fill = i === peakIdx ? "#c92a38" : i === latestIdx ? "#171717" : "#e4e4e7";
+        const labelCol = isFocus ? "#171717" : "#737373";
+        const shortLabel = d.label.length === 7 ? d.label.slice(2) : d.label;
+        return `
+          <rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="4" fill="${fill}">
+            <title>${esc(d.label)}: ${d.value.toLocaleString()} decisions</title>
+          </rect>
+          ${isFocus ? `<text x="${x + barW / 2}" y="${y - 8}" text-anchor="middle" font-size="11" font-weight="500" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#171717">${d.value}</text>` : ""}
+          <text x="${x + barW / 2}" y="${h - 12}" text-anchor="middle" font-size="11" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="${labelCol}">${esc(shortLabel)}</text>
+        `;
+      })
+      .join("");
+
+    const dots = pts
+      .map((p, i) => {
+        const isFocus = i === peakIdx || i === latestIdx;
+        return isFocus
+          ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.5" fill="#ffffff" stroke="${i === peakIdx ? "#c92a38" : "#171717"}" stroke-width="2"/>`
+          : "";
+      })
+      .join("");
+
     container.innerHTML = `
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;max-height:210px;">
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;max-height:288px;display:block;">
         <defs>
-          <linearGradient id="zBarGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#ef4b57"/>
-            <stop offset="100%" stop-color="#c42330"/>
+          <linearGradient id="telAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#c92a38" stop-opacity="0.14"/>
+            <stop offset="100%" stop-color="#c92a38" stop-opacity="0.0"/>
           </linearGradient>
         </defs>
-        <line x1="${padL}" y1="${padT + plotH}" x2="${w - 8}" y2="${padT + plotH}" stroke="rgba(28,25,23,0.12)" stroke-width="1"/>
+        ${gridLines}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#telAreaGrad)"/>` : ""}
         ${bars}
+        ${linePath ? `<path d="${linePath}" fill="none" stroke="#c92a38" stroke-width="1.75" stroke-linecap="round"/>` : ""}
+        ${dots}
       </svg>
     `;
   }

@@ -1,4 +1,4 @@
-/* Drug Timeline View — Clean Chronological History */
+/* Drug Timeline — Chronological Meeting History */
 
 window.TimelineView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -8,7 +8,7 @@ window.TimelineView = (() => {
       <div class="stack">
         <div class="card card-compact">
           <div class="section-head" style="margin-bottom:12px;">
-            <h2 class="section-title">Timeline</h2>
+            <h2 class="section-title">Drug timeline</h2>
             <span id="tlExportSlot" class="row-wrap"></span>
           </div>
           <div class="row-wrap" style="gap:8px;">
@@ -19,7 +19,7 @@ window.TimelineView = (() => {
               <option value="newest">Newest</option>
               <option value="oldest">Oldest</option>
             </select>
-            <button class="btn btn-primary" id="tlLoadBtn">View</button>
+            <button class="btn btn-primary" id="tlLoadBtn">Load</button>
           </div>
         </div>
         <div id="tlBody"></div>
@@ -38,7 +38,7 @@ window.TimelineView = (() => {
         <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q, sort })}">Excel</a>
         <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q, sort })}">CSV</a>
       `;
-      bodyEl.innerHTML = `<div class="loading-box">Loading...</div>`;
+      bodyEl.innerHTML = `<div class="loading-box">Loading timeline</div>`;
       const data = await CDSCOApi.getTimeline({ q, sort });
 
       if (!data.events.length) {
@@ -55,19 +55,19 @@ window.TimelineView = (() => {
               return `
               <div class="timeline-item ${isRef ? "hist-ref" : ""}">
                 <div class="timeline-dot"></div>
-                <div class="row-wrap" style="justify-content:space-between;margin-bottom:6px;">
+                <div class="row-wrap" style="justify-content:space-between;margin-bottom:8px;">
                   <div class="text-xs muted">
-                    <strong style="color:var(--ink-900);">${esc(ev.meeting_date || "—")}</strong>
+                    <span class="mono" style="color:var(--text-primary);">${esc(ev.meeting_date || "—")}</span>
                     &middot; ${esc(ev.committee || "CDSCO")}
-                    ${isRef ? " &middot; Past Reference" : ""}
+                    ${isRef ? " &middot; Referenced past meeting" : ""}
                   </div>
-                  <span class="badge ${st.cls}">${esc(st.text)}</span>
+                  <span class="status-tag ${st.cls}">${esc(st.text)}</span>
                 </div>
-                <div style="font-weight:800;color:var(--ink-900);margin-bottom:4px;">
+                <div style="font-weight:500;color:var(--text-primary);margin-bottom:4px;">
                   ${esc(ev.drug_name || "Record")}
-                  ${ev.manufacturer ? `<span class="text-xs muted" style="font-weight:500;"> &middot; ${esc(ev.manufacturer)}</span>` : ""}
+                  ${ev.manufacturer ? `<span class="text-xs muted" style="font-weight:400;"> &middot; ${esc(ev.manufacturer)}</span>` : ""}
                 </div>
-                <div class="text-sm" style="color:var(--ink-700);line-height:1.65;margin-bottom:10px;">${esc(CDSCOCharts.cleanText(ev.recommendation || ""))}</div>
+                <div class="text-sm secondary" style="margin-bottom:12px;">${esc(CDSCOCharts.cleanText(ev.recommendation || ""))}</div>
                 <div class="row-wrap" style="justify-content:flex-end;">
                   ${ev.decision_id ? `<button class="btn btn-outline btn-xs" data-open-dec="${ev.decision_id}">Details</button>` : ""}
                   ${ev.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(ev.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}

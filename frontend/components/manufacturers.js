@@ -1,4 +1,4 @@
-/* Manufacturers Directory — Clean 2-Pane View */
+/* Manufacturers Directory — Quiet Graphite Two-Pane Layout */
 
 window.ManufacturersView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -9,21 +9,21 @@ window.ManufacturersView = (() => {
         <div class="card card-compact">
           <div class="row-wrap" style="gap:8px;">
             <input type="text" id="mfrSearchInput" class="input" style="max-width:400px;"
-              placeholder="Search company" />
+              placeholder="Search manufacturer" />
             <button class="btn btn-primary" id="mfrSearchBtn">Search</button>
           </div>
         </div>
         <div class="grid-2" style="align-items:start;">
           <div class="card card-compact">
-            <h3 class="section-title" style="font-size:15px;margin-bottom:10px;">Companies</h3>
-            <div id="mfrList" class="muted text-sm">Loading...</div>
+            <h2 class="section-title" style="margin-bottom:12px;">Manufacturers</h2>
+            <div id="mfrList" class="muted text-sm">Loading manufacturers</div>
           </div>
           <div class="card card-compact">
-            <div class="section-head" style="margin-bottom:10px;">
-              <h3 class="section-title" style="font-size:15px;" id="mfrHistTitle">Company History</h3>
+            <div class="section-head" style="margin-bottom:12px;">
+              <h2 class="section-title" id="mfrHistTitle">Submission history</h2>
               <span id="mfrExportBtns" class="row-wrap"></span>
             </div>
-            <div id="mfrHistory" class="muted text-sm">Select a company.</div>
+            <div id="mfrHistory" class="muted text-sm">Select a manufacturer</div>
           </div>
         </div>
       </div>
@@ -38,21 +38,21 @@ window.ManufacturersView = (() => {
     async function loadManufacturers(q = "") {
       const data = await CDSCOApi.getManufacturers(q);
       if (!data.manufacturers.length) {
-        listEl.innerHTML = `<div class="muted text-sm">No companies found.</div>`;
+        listEl.innerHTML = `<div class="muted text-sm">No matching manufacturers</div>`;
         return;
       }
       listEl.innerHTML = `
-        <div class="table-wrap" style="max-height:540px;overflow-y:auto;">
+        <div class="table-wrap" style="max-height:560px;overflow-y:auto;">
           <table class="data-table">
-            <thead><tr><th>Company</th><th>Records</th><th>Latest</th></tr></thead>
+            <thead><tr><th>Manufacturer</th><th style="text-align:right;">Records</th><th style="text-align:right;">Latest</th></tr></thead>
             <tbody>
               ${data.manufacturers
                 .map(
                   (m) => `
-                <tr class="clickable-row" data-mfr="${esc(m.canonical_name)}">
-                  <td><strong>${esc(m.canonical_name)}</strong></td>
-                  <td class="text-xs muted">${m.decision_count}</td>
-                  <td class="text-xs muted" style="white-space:nowrap;">${esc(m.latest_meeting_date || "—")}</td>
+                <tr class="clickable-row" tabindex="0" data-mfr="${esc(m.canonical_name)}">
+                  <td style="font-weight:500;">${esc(m.canonical_name)}</td>
+                  <td class="col-num">${m.decision_count}</td>
+                  <td class="col-date" style="text-align:right;">${esc(m.latest_meeting_date || "—")}</td>
                 </tr>`
                 )
                 .join("")}
@@ -61,7 +61,13 @@ window.ManufacturersView = (() => {
         </div>
       `;
       listEl.querySelectorAll("tr.clickable-row").forEach((tr) => {
-        tr.addEventListener("click", () => loadHistory(tr.getAttribute("data-mfr")));
+        const select = () => {
+          listEl.querySelectorAll("tr.clickable-row").forEach((r) => r.classList.remove("selected-row"));
+          tr.classList.add("selected-row");
+          loadHistory(tr.getAttribute("data-mfr"));
+        };
+        tr.addEventListener("click", select);
+        tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); } });
       });
     }
 
@@ -71,24 +77,24 @@ window.ManufacturersView = (() => {
         <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q: mfrName, mode: "manufacturer" })}">Excel</a>
         <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q: mfrName, mode: "manufacturer" })}">CSV</a>
       `;
-      histEl.innerHTML = `<div class="loading-box">Loading...</div>`;
+      histEl.innerHTML = `<div class="loading-box">Loading history</div>`;
       const res = await CDSCOApi.search({ q: mfrName, mode: "manufacturer", sort: "newest", limit: 150 });
       if (!res.results.length) {
-        histEl.innerHTML = `<div class="muted text-sm">No records found.</div>`;
+        histEl.innerHTML = `<div class="muted text-sm">No decisions found</div>`;
         return;
       }
       histEl.innerHTML = `
-        <div class="stack" style="gap:10px;max-height:540px;overflow-y:auto;padding-right:4px;">
+        <div class="stack-sm" style="max-height:560px;overflow-y:auto;">
           ${res.results
             .map((r) => {
               const st = OverviewView.shortStatusLabel(r);
               return `
-                <div class="decision-card" style="padding:14px 16px;" data-dec-id="${r.id}">
+                <div class="decision-card" style="padding:16px;" data-dec-id="${r.id}">
                   <div class="dc-top">
-                    <div class="dc-drug" style="font-size:14px;">${esc(r.drug_name || "Record")}</div>
-                    <span class="badge ${st.cls}">${esc(st.text)}</span>
+                    <div class="dc-drug">${esc(r.drug_name || "Record")}</div>
+                    <span class="status-tag ${st.cls}">${esc(st.text)}</span>
                   </div>
-                  <div class="dc-meta">${esc(r.meeting_date || "—")} &middot; ${esc(r.committee_code || r.committee_name)}</div>
+                  <div class="dc-meta"><span class="mono">${esc(r.meeting_date || "—")}</span><span>&middot;</span><span>${esc(r.committee_code || r.committee_name)}</span></div>
                   <div class="dc-summary">${esc(CDSCOCharts.cleanText(r.recommendation_summary || "").slice(0, 165))}</div>
                 </div>`;
             })

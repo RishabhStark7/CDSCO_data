@@ -1,4 +1,4 @@
-/* Approved Drugs View — Clean Phase IV / PMS & Phase III Cleared Directory */
+/* Approved Drugs View — Quiet Graphite Layout for Phase IV / PMS & Phase III Cleared */
 
 window.ApprovedView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -15,33 +15,37 @@ window.ApprovedView = (() => {
       <div class="stack">
         <div class="card card-compact">
           <div class="section-head" style="margin-bottom:12px;">
-            <h2 class="section-title">Approved Drugs</h2>
+            <div>
+              <h2 class="section-title">Approved drugs</h2>
+              <div class="text-xs muted" id="approvedMeta" style="margin-top:4px;">Phase IV / PMS and Phase III cleared records</div>
+            </div>
             <a class="btn btn-outline btn-sm" id="exportApprovedBtn" href="/api/export/approved/xlsx">Export Excel</a>
           </div>
 
           <div class="row-wrap" style="justify-content:space-between;gap:12px;">
-            <div class="pill-bar" id="approvedPills">
-              <button class="pill ${state.signal === "all" ? "active" : ""}" data-sig="all">All</button>
-              <button class="pill ${state.signal === "phase4_pms" ? "active" : ""}" data-sig="phase4_pms">Phase IV / PMS</button>
-              <button class="pill ${state.signal === "phase3_cleared" ? "active" : ""}" data-sig="phase3_cleared">Phase III Cleared</button>
+            <div class="tab-strip" id="approvedPills">
+              <button class="tab-chip ${state.signal === "all" ? "active" : ""}" data-sig="all">All</button>
+              <button class="tab-chip ${state.signal === "phase4_pms" ? "active" : ""}" data-sig="phase4_pms">Phase IV / PMS</button>
+              <button class="tab-chip ${state.signal === "phase3_cleared" ? "active" : ""}" data-sig="phase3_cleared">Phase III cleared</button>
             </div>
-            <input type="text" id="approvedSearchInput" class="input" style="max-width:280px;height:36px;"
-              value="${esc(state.q)}" placeholder="Filter drug or company" />
+            <input type="text" id="approvedSearchInput" class="input" style="max-width:280px;"
+              value="${esc(state.q)}" placeholder="Filter drug or manufacturer" />
           </div>
         </div>
 
         <div id="approvedGrid" class="decision-grid">
-          <div class="loading-box" style="grid-column:1/-1;">Loading...</div>
+          <div class="loading-box" style="grid-column:1/-1;">Loading approved records</div>
         </div>
       </div>
     `;
 
     const gridEl = document.getElementById("approvedGrid");
+    const metaEl = document.getElementById("approvedMeta");
     const inputEl = document.getElementById("approvedSearchInput");
     const exportBtn = document.getElementById("exportApprovedBtn");
 
     async function load() {
-      gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading...</div>`;
+      gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading approved records</div>`;
       exportBtn.href = `/api/export/approved/xlsx${CDSCOApi.qs({ signal: state.signal, q: state.q })}`;
       try {
         const data = await CDSCOApi.getApprovedSignals({
@@ -49,9 +53,10 @@ window.ApprovedView = (() => {
           q: state.q,
           limit: 300,
         });
+        metaEl.textContent = `${data.unique_drugs.toLocaleString()} drugs across ${data.unique_documents.toLocaleString()} CDSCO PDFs`;
 
         if (!data.results.length) {
-          gridEl.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No matching drugs found.</div></div>`;
+          gridEl.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="muted text-sm">No matching drugs found</div></div>`;
           return;
         }
 

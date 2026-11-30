@@ -1,10 +1,10 @@
-/* Sync & Settings View — Clean Minimal Archive, Preferences & Collapsed Advanced */
+/* Sync and Settings — Quiet Graphite Archive Controls & Preferences */
 
 window.UpdatesView = (() => {
   const esc = window.CDSCOCharts.esc;
 
   async function render(container) {
-    container.innerHTML = `<div class="loading-box">Loading...</div>`;
+    container.innerHTML = `<div class="loading-box">Loading sync and settings</div>`;
     const [updStatus, syncHist, rq, settingsData] = await Promise.all([
       CDSCOApi.getUpdateStatus(),
       CDSCOApi.getSyncHistory(),
@@ -18,37 +18,37 @@ window.UpdatesView = (() => {
     container.innerHTML = `
       <div class="stack">
         <div class="card">
-          <div class="section-head" style="margin-bottom:10px;">
-            <h2 class="section-title">Local Archive</h2>
-            <span id="updLiveCounts" class="text-xs muted">
-              <strong style="color:var(--ink-900);">${updStatus.total_extracted || 0} / ${updStatus.total_discovered || 0}</strong> PDFs
+          <div class="section-head" style="margin-bottom:12px;">
+            <h2 class="section-title">Local archive</h2>
+            <span id="updLiveCounts" class="mono muted">
+              ${(updStatus.total_extracted || 0).toLocaleString()} / ${(updStatus.total_discovered || 0).toLocaleString()} PDFs
             </span>
           </div>
 
-          <div class="progress-well" style="margin-bottom:10px;">
+          <div class="progress-well" style="margin-bottom:12px;">
             <div id="updProgressBar" class="progress-fill" style="width:${Math.min(100, updStatus.progress_percent || 0)}%;"></div>
           </div>
 
           <div id="updLiveMsg" class="text-xs muted" style="margin-bottom:16px;">${esc(updStatus.message)}</div>
 
-          <div class="row-wrap" style="gap:10px;">
+          <div class="row-wrap" style="gap:8px;">
             ${
               updStatus.status === "running"
-                ? `<button class="btn btn-amber btn-sm" id="pauseUpdateBtn">Pause</button>`
-                : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check New PDFs" : "Resume"}</button>`
+                ? `<button class="btn btn-outline btn-sm" id="pauseUpdateBtn">Pause</button>`
+                : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check new PDFs" : "Resume download"}</button>`
             }
-            <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Sync Now</button>
+            <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Sync now</button>
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export Excel</a>
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Export CSV</a>
           </div>
-          <div id="updateActionFeedback" class="text-xs" style="margin-top:10px;"></div>
+          <div id="updateActionFeedback" class="text-xs" style="margin-top:8px;"></div>
         </div>
 
         <div class="card">
-          <h2 class="section-title" style="margin-bottom:14px;">Preferences</h2>
+          <h2 class="section-title" style="margin-bottom:16px;">Preferences</h2>
           <div class="grid-2" style="margin-bottom:16px;">
             <div>
-              <label class="field-label">Local AI Model</label>
+              <label class="field-label">Local AI model</label>
               <input type="text" id="prefOllamaModel" class="input" value="${esc(p.ollama_model || "qwen2.5:1.5b")}" />
             </div>
             <div>
@@ -56,20 +56,20 @@ window.UpdatesView = (() => {
               <input type="text" id="prefOllamaUrl" class="input" value="${esc(p.ollama_base_url || "http://127.0.0.1:11434")}" />
             </div>
             <div>
-              <label class="field-label">Auto-Update on Launch</label>
+              <label class="field-label">Check updates on launch</label>
               <select id="prefAutoUpdate" class="select">
-                <option value="true" ${p.auto_update_on_startup === "true" ? "selected" : ""}>On</option>
-                <option value="false" ${p.auto_update_on_startup === "false" ? "selected" : ""}>Off</option>
+                <option value="true" ${p.auto_update_on_startup === "true" ? "selected" : ""}>Enabled</option>
+                <option value="false" ${p.auto_update_on_startup === "false" ? "selected" : ""}>Disabled</option>
               </select>
             </div>
             <div>
-              <label class="field-label">Parallel Downloads</label>
+              <label class="field-label">Parallel downloads</label>
               <input type="number" id="prefConcurrency" class="input" value="${esc(p.download_concurrency || "4")}" min="1" max="8" />
             </div>
           </div>
           <div class="row-wrap">
             <button class="btn btn-primary btn-sm" id="savePrefsBtn">Save</button>
-            <span id="savePrefsMsg" class="text-sm"></span>
+            <span id="savePrefsMsg" class="text-xs"></span>
           </div>
         </div>
 
@@ -77,11 +77,11 @@ window.UpdatesView = (() => {
           rq.items.length > 0
             ? `
           <details class="soft-fold">
-            <summary>Review Queue</summary>
-            <div class="table-wrap" style="margin-top:14px;">
+            <summary>Review queue</summary>
+            <div class="table-wrap" style="margin-top:16px;">
               <table class="data-table">
                 <thead>
-                  <tr><th>Drug</th><th>Committee</th><th>Date</th><th>Action</th></tr>
+                  <tr><th>Drug</th><th>Committee</th><th>Date</th><th style="text-align:right;">Action</th></tr>
                 </thead>
                 <tbody>
                   ${rq.items
@@ -89,12 +89,12 @@ window.UpdatesView = (() => {
                     .map(
                       (item) => `
                     <tr>
-                      <td><strong>${esc(item.drug_name || "Record")}</strong></td>
-                      <td class="text-xs muted">${esc(item.committee_name)}</td>
-                      <td class="text-xs muted">${esc(item.meeting_date || "—")}</td>
-                      <td style="white-space:nowrap;">
+                      <td style="font-weight:500;">${esc(item.drug_name || "Record")}</td>
+                      <td class="text-xs secondary">${esc(item.committee_name)}</td>
+                      <td class="col-date">${esc(item.meeting_date || "—")}</td>
+                      <td style="text-align:right;white-space:nowrap;">
                         <button class="btn btn-outline btn-xs" data-review-edit="${item.decision_id}">Edit</button>
-                        <button class="btn btn-green btn-xs" data-review-approve="${item.decision_id}">Verify</button>
+                        <button class="btn btn-primary btn-xs" data-review-approve="${item.decision_id}">Verify</button>
                       </td>
                     </tr>`
                     )
@@ -107,38 +107,38 @@ window.UpdatesView = (() => {
         }
 
         <details class="soft-fold">
-          <summary>Advanced</summary>
-          <div class="stack" style="margin-top:16px;">
+          <summary>Advanced diagnostics and packaging</summary>
+          <div class="stack" style="margin-top:16px;gap:16px;">
             <div class="row-wrap" style="gap:8px;">
-              <select id="batchYearSelect" class="select" style="width:132px;height:34px;font-size:13px;">
-                <option value="">All Years</option>
+              <select id="batchYearSelect" class="select" style="width:132px;">
+                <option value="">All years</option>
                 <option value="2026">2026</option>
                 <option value="2025">2025</option>
                 <option value="2024">2024</option>
                 <option value="2023">2023</option>
                 <option value="2022">2022</option>
               </select>
-              <button class="btn btn-outline btn-sm" id="extractSecYearBtn">Prioritize SEC Year</button>
-              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check Shared Release</button>
+              <button class="btn btn-outline btn-sm" id="extractSecYearBtn">Prioritize SEC year</button>
+              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check shared release</button>
             </div>
 
             <div class="detail-grid" style="margin-bottom:0;">
               <div class="detail-kv"><div class="k">Database</div><div class="v mono">${esc(d.database_path || "")}</div></div>
-              <div class="detail-kv"><div class="k">PDF Folder</div><div class="v mono">${esc(d.pdf_archive_dir || "")}</div></div>
+              <div class="detail-kv"><div class="k">PDF folder</div><div class="v mono">${esc(d.pdf_archive_dir || "")}</div></div>
               <div class="detail-kv"><div class="k">Local AI</div><div class="v">${d.ollama && d.ollama.available ? `Online (${esc(d.ollama.configured_model)})` : "Offline"}</div></div>
               <div class="detail-kv"><div class="k">OCR</div><div class="v">${d.tesseract_available ? "Available" : "Unavailable"}</div></div>
             </div>
 
             <div class="row-wrap">
-              <select id="pubType" class="select" style="width:168px;height:36px;">
-                <option value="snapshot">Full Snapshot ZIP</option>
+              <select id="pubType" class="select" style="width:168px;">
+                <option value="snapshot">Full snapshot ZIP</option>
                 <option value="incremental">Incremental ZIP</option>
               </select>
-              <input type="text" id="pubVersion" class="input" style="width:100px;height:36px;" value="v1" />
-              <label class="text-xs" style="display:flex;align-items:center;gap:6px;">
+              <input type="text" id="pubVersion" class="input" style="width:100px;" value="v1" />
+              <label class="text-xs secondary" style="display:flex;align-items:center;gap:6px;">
                 <input type="checkbox" id="pubIncludeLocal" checked /> Include local
               </label>
-              <button class="btn btn-outline btn-sm" id="buildPkgBtn">Build Package</button>
+              <button class="btn btn-outline btn-sm" id="buildPkgBtn">Build package</button>
             </div>
             <div id="pubOutput" class="text-xs"></div>
           </div>
@@ -151,18 +151,18 @@ window.UpdatesView = (() => {
       if (!btn) return;
       const orig = btn.textContent;
       btn.disabled = true;
-      btn.textContent = "Working...";
+      btn.textContent = "Working";
       try {
         const res = await fn();
         if (fbEl && res && res.message) {
-          fbEl.innerHTML = `<span style="color:var(--z-green);font-weight:700;">${esc(res.message)}</span>`;
+          fbEl.innerHTML = `<span style="color:var(--sem-positive);">${esc(res.message)}</span>`;
         }
         window.CDSCOApp.pollUpdateStatus();
         setTimeout(() => render(container), 450);
       } catch (err) {
         btn.disabled = false;
         btn.textContent = orig;
-        if (fbEl) fbEl.innerHTML = `<span style="color:var(--z-danger);font-weight:700;">${esc(err.message)}</span>`;
+        if (fbEl) fbEl.innerHTML = `<span style="color:var(--sem-negative);">${esc(err.message)}</span>`;
       }
     }
 
@@ -203,7 +203,7 @@ window.UpdatesView = (() => {
 
     document.getElementById("savePrefsBtn").addEventListener("click", async () => {
       const msg = document.getElementById("savePrefsMsg");
-      msg.textContent = "Saving...";
+      msg.textContent = "Saving";
       try {
         await CDSCOApi.saveSettings({
           ollama_base_url: document.getElementById("prefOllamaUrl").value.trim(),
@@ -211,15 +211,15 @@ window.UpdatesView = (() => {
           auto_update_on_startup: document.getElementById("prefAutoUpdate").value,
           download_concurrency: document.getElementById("prefConcurrency").value.trim(),
         });
-        msg.innerHTML = `<span style="color:var(--z-green);font-weight:700;">Saved.</span>`;
+        msg.innerHTML = `<span style="color:var(--sem-positive);">Saved</span>`;
       } catch (err) {
-        msg.innerHTML = `<span style="color:var(--z-danger);">${esc(err.message)}</span>`;
+        msg.innerHTML = `<span style="color:var(--sem-negative);">${esc(err.message)}</span>`;
       }
     });
 
     document.getElementById("buildPkgBtn").addEventListener("click", async () => {
       const outEl = document.getElementById("pubOutput");
-      outEl.textContent = "Building...";
+      outEl.textContent = "Building";
       try {
         const res = await CDSCOApi.publishPackage({
           package_type: document.getElementById("pubType").value,
@@ -240,7 +240,7 @@ window.UpdatesView = (() => {
     if (!bar || !counts) return;
     if (msg) msg.textContent = st.message || "";
     bar.style.width = `${Math.min(100, st.progress_percent || 0)}%`;
-    counts.innerHTML = `<strong style="color:var(--ink-900);">${st.total_extracted || 0} / ${st.total_discovered || 0}</strong> PDFs`;
+    counts.textContent = `${(st.total_extracted || 0).toLocaleString()} / ${(st.total_discovered || 0).toLocaleString()} PDFs`;
   }
 
   return { render, updateLiveBar };

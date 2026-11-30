@@ -1,4 +1,4 @@
-/* Full-Screen AI Assistant View — Clean Skeuomorphic Chat */
+/* Full-Screen Regulatory Assistant — Quiet Graphite Chat */
 
 window.ChatbotView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -14,8 +14,7 @@ window.ChatbotView = (() => {
 
   function formatBotHtml(text) {
     return esc(text)
-      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-      .replace(/\*(.+?)\*/g, "<em>$1</em>")
+      .replace(/\*\*(.+?)\*\*/g, "<span style='font-weight:500;color:var(--text-primary);'>$1</span>")
       .replace(/\n/g, "<br/>");
   }
 
@@ -25,20 +24,20 @@ window.ChatbotView = (() => {
     container.innerHTML = `
       <div class="stack">
         <div class="card">
-          <div class="section-head" style="margin-bottom:14px;">
-            <h2 class="section-title">Ask AI</h2>
+          <div class="section-head" style="margin-bottom:16px;">
+            <h2 class="section-title">Regulatory assistant</h2>
             ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure</button>` : ""}
           </div>
 
-          <div class="pill-bar" id="chatSampleChips" style="margin-bottom:16px;">
-            ${SAMPLES.map((s) => `<button class="pill" data-q="${esc(s)}">${esc(s)}</button>`).join("")}
+          <div class="tab-strip" id="chatSampleChips" style="margin-bottom:16px;">
+            ${SAMPLES.map((s) => `<button class="tab-chip" data-q="${esc(s)}">${esc(s)}</button>`).join("")}
           </div>
 
           <div class="chat-messages" id="chatMessages"></div>
 
           <div class="row-wrap" style="gap:8px;">
             <input type="text" id="chatInput" class="input" style="flex:1;"
-              placeholder="Ask a question..." />
+              placeholder="Ask about a drug, approval, or committee decision" />
             <button class="btn btn-primary" id="chatSendBtn">Send</button>
           </div>
         </div>
@@ -57,11 +56,11 @@ window.ChatbotView = (() => {
           }
           const d = m.data;
           const st = d.regulatory_status || {};
-          const stBadge = st.is_final_verified || st.is_inferred_approved
-            ? "badge-green"
+          const stCls = st.is_final_verified || st.is_inferred_approved
+            ? "positive"
             : (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
-            ? "badge-rose"
-            : "badge-amber";
+            ? "negative"
+            : "warn";
 
           let extraHtml = "";
           if (d.requires_confirmation) {
@@ -81,9 +80,9 @@ window.ChatbotView = (() => {
                 ${d.citations
                   .map(
                     (c) => `
-                  <div class="row-wrap" style="justify-content:space-between;background:var(--well-bottom);padding:8px 12px;border-radius:10px;font-size:12.5px;">
+                  <div class="row-wrap" style="justify-content:space-between;background:var(--bg-card);padding:8px 12px;border-radius:8px;border:1px solid var(--hairline);font-size:12px;">
                     <div>
-                      <strong>${esc(c.drug_name || "Record")}</strong> &middot; ${esc(c.committee)} (${esc(c.meeting_date || "—")})
+                      <span style="font-weight:500;">${esc(c.drug_name || "Record")}</span> &middot; <span class="muted">${esc(c.committee)}</span> <span class="mono muted">${esc(c.meeting_date || "—")}</span>
                     </div>
                     <div class="row-wrap">
                       <button class="btn btn-outline btn-xs" data-open-dec="${c.decision_id}">Details</button>
@@ -103,9 +102,9 @@ window.ChatbotView = (() => {
           return `
             <div class="chat-bubble bot">
               <div style="margin-bottom:8px;">
-                <span class="badge ${stBadge}">${esc(st.status_category || "Status")}</span>
+                <span class="status-tag ${stCls}">${esc(st.is_inferred_approved ? "Approved" : (st.status_category || "Status"))}</span>
               </div>
-              <div class="text-sm">${formatBotHtml(d.answer)}</div>
+              <div class="text-sm secondary">${formatBotHtml(d.answer)}</div>
               ${extraHtml}
             </div>
           `;
