@@ -48,12 +48,12 @@ window.OverviewView = (() => {
   function renderDecisionCard(r) {
     const st = shortStatusLabel(r);
     const { drug, mfr } = displayDrugAndMfr(r);
-    const snippet = (
+    const snippet = CDSCOCharts.cleanText(
       (r.approval_signal && r.approval_signal.evidence_excerpt) ||
       r.recommendation_summary ||
       r.exact_recommendation ||
       ""
-    ).slice(0, 165);
+    ).slice(0, 175);
 
     const comm = r.committee_code || r.committee_name || "CDSCO";
     const sub = r.subdivision_name ? r.subdivision_name.replace(/^SEC\s*/i, "") : "";

@@ -14,6 +14,81 @@ window.CDSCOCharts = (() => {
       .replace(/"/g, "&quot;");
   }
 
+  /** Clean single-line regulatory text for cards/snippets (removes PDF column line wraps). */
+  function cleanText(raw) {
+    if (!raw) return "";
+    return String(raw)
+      .replace(/\r\n?/g, "\n")
+      .replace(/([A-Za-z])-\s*\n\s*([a-z])/g, "$1$2")
+      .replace(/\s*\n+\s*/g, " ")
+      .replace(/\s{2,}/g, " ")
+      .replace(/\s+([,.;:)])/g, "$1")
+      .replace(/\(\s+/g, "(")
+      .trim();
+  }
+
+  /** Reflow narrow PDF column text into clean, full-width, consistently formatted paragraphs & list items. */
+  function formatRegulatoryHtml(raw) {
+    if (!raw) return `<p class="muted">Not available.</p>`;
+    const normalized = String(raw)
+      .replace(/\r\n?/g, "\n")
+      .replace(/([A-Za-z])-\s*\n\s*([a-z])/g, "$1$2");
+
+    const lines = normalized.split("\n");
+    const blocks = [];
+    let current = "";
+    let currentIsList = false;
+
+    const LIST_RE = /^(?:(?:\d{1,2}|[a-z]|[ivx]{1,4})[.)]|\((?:\d{1,2}|[a-z]|[ivx]{1,4})\)|[•●▪\-–—])\s+/i;
+    const NEW_PARA_RE = /^(?:After detailed deliberation|In light of|The committee (?:observed|noted|opined|deliberated|reviewed|recommended|agreed)|Accordingly\b|Further,|Subject to\b|Recommendation\s*[:\-]|Conditions?\s*[:\-]|Note\s*[:\-])/i;
+
+    const flush = () => {
+      const cleaned = current
+        .replace(/\s{2,}/g, " ")
+        .replace(/\s+([,.;:)])/g, "$1")
+        .replace(/\(\s+/g, "(")
+        .trim();
+      if (cleaned) blocks.push({ text: cleaned, isList: currentIsList });
+      current = "";
+      currentIsList = false;
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        flush();
+        continue;
+      }
+
+      const isListLine = LIST_RE.test(line);
+      const prevEndedSentence = /[.!?;:]$/.test(current.trim());
+      const startsNewPara = prevEndedSentence && NEW_PARA_RE.test(line);
+
+      if (isListLine) {
+        flush();
+        current = line;
+        currentIsList = true;
+      } else if (startsNewPara) {
+        flush();
+        current = line;
+        currentIsList = false;
+      } else {
+        current = current ? `${current} ${line}` : line;
+      }
+    }
+    flush();
+
+    if (!blocks.length) return `<p class="muted">Not available.</p>`;
+
+    return blocks
+      .map((b) =>
+        b.isList
+          ? `<p class="rec-item">${esc(b.text)}</p>`
+          : `<p>${esc(b.text)}</p>`
+      )
+      .join("");
+  }
+
   function renderHorizontalBars(container, data, colorOverride = null) {
     if (!container) return;
     if (!data || !data.length) {
@@ -86,5 +161,5 @@ window.CDSCOCharts = (() => {
     `;
   }
 
-  return { renderHorizontalBars, renderMonthlyColumns, esc };
+  return { renderHorizontalBars, renderMonthlyColumns, esc, cleanText, formatRegulatoryHtml };
 })();

@@ -67,7 +67,7 @@ window.TimelineView = (() => {
                   ${esc(ev.drug_name || "Record")}
                   ${ev.manufacturer ? `<span class="text-xs muted" style="font-weight:500;"> &middot; ${esc(ev.manufacturer)}</span>` : ""}
                 </div>
-                <div class="text-sm" style="color:var(--ink-700);margin-bottom:10px;">${esc(ev.recommendation || "")}</div>
+                <div class="text-sm" style="color:var(--ink-700);line-height:1.65;margin-bottom:10px;">${esc(CDSCOCharts.cleanText(ev.recommendation || ""))}</div>
                 <div class="row-wrap" style="justify-content:flex-end;">
                   ${ev.decision_id ? `<button class="btn btn-outline btn-xs" data-open-dec="${ev.decision_id}">Details</button>` : ""}
                   ${ev.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(ev.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}

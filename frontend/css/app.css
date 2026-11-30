@@ -1050,15 +1050,26 @@ table.data-table tr.clickable-row:hover {
 .detail-kv .v { font-size: 13.5px; color: var(--ink-900); margin-top: 3px; font-weight: 500; }
 
 .rec-box {
-  background: linear-gradient(180deg, #f6f4ef 0%, #fbfaf7 100%);
+  background: linear-gradient(180deg, #f8f6f1 0%, #fcfbf8 100%);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
-  padding: 16px;
-  white-space: pre-wrap;
-  font-size: 13.5px;
-  line-height: 1.65;
+  padding: 20px 24px;
+  font-size: 14.5px;
+  line-height: 1.72;
   color: var(--ink-900);
   box-shadow: var(--recess-sm);
+  text-align: left;
+  word-wrap: break-word;
+}
+.rec-box p {
+  margin: 0 0 12px;
+}
+.rec-box p:last-child {
+  margin-bottom: 0;
+}
+.rec-box p.rec-item {
+  padding-left: 14px;
+  margin: 0 0 8px;
 }
 
 /* Charts (Tactile Embossed Bars) */

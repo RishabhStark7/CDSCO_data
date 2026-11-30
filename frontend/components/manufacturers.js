@@ -89,7 +89,7 @@ window.ManufacturersView = (() => {
                     <span class="badge ${st.cls}">${esc(st.text)}</span>
                   </div>
                   <div class="dc-meta">${esc(r.meeting_date || "—")} &middot; ${esc(r.committee_code || r.committee_name)}</div>
-                  <div class="dc-summary">${esc((r.recommendation_summary || "").slice(0, 160))}</div>
+                  <div class="dc-summary">${esc(CDSCOCharts.cleanText(r.recommendation_summary || "").slice(0, 165))}</div>
                 </div>`;
             })
             .join("")}

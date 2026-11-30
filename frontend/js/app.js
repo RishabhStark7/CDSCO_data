@@ -125,12 +125,12 @@ window.CDSCOApp = (() => {
 
         <div style="margin-bottom:20px;">
           <div class="field-label">Recommendation</div>
-          <div class="rec-box">${esc(dec.exact_recommendation)}</div>
+          <div class="rec-box">${CDSCOCharts.formatRegulatoryHtml(dec.exact_recommendation)}</div>
         </div>
 
         ${
           dec.conditions
-            ? `<div style="margin-bottom:20px;"><div class="field-label">Conditions</div><div class="rec-box">${esc(dec.conditions)}</div></div>`
+            ? `<div style="margin-bottom:20px;"><div class="field-label">Conditions</div><div class="rec-box">${CDSCOCharts.formatRegulatoryHtml(dec.conditions)}</div></div>`
             : ""
         }
 
@@ -152,7 +152,7 @@ window.CDSCOApp = (() => {
                   (rf) => `
                 <div class="notice-well" style="padding:12px 14px;">
                   <div class="text-xs"><strong>${esc(rf.referenced_committee || "Past Meeting")}</strong>${rf.referenced_meeting_date ? " &middot; " + esc(rf.referenced_meeting_date) : ""}</div>
-                  <div class="text-xs muted" style="margin-top:4px;">${esc(rf.reference_excerpt)}</div>
+                  <div class="text-xs muted" style="margin-top:4px;line-height:1.6;">${esc(CDSCOCharts.cleanText(rf.reference_excerpt))}</div>
                 </div>`
                 )
                 .join("")}
