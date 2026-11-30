@@ -1,4 +1,4 @@
-/* Committee Explorer & Coverage View — Clean 1mg Theme */
+/* Committees Explorer — Clean Skeuomorphic Cards */
 
 window.CommitteesView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -8,82 +8,45 @@ window.CommitteesView = (() => {
     const data = await CDSCOApi.getCommittees();
 
     container.innerHTML = `
-      <div class="stack">
-        <div class="grid-2">
-          ${data.committees
-            .map(
-              (c) => `
-            <div class="card">
-              <div class="card-title">
-                <span>${esc(c.name)}</span>
-                <div class="row-wrap">
-                  <button class="btn btn-outline btn-xs" data-browse-comm="${esc(c.code)}">View Decisions</button>
-                  <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { committee: c.code })}">Excel</a>
-                </div>
+      <div class="grid-2">
+        ${data.committees
+          .map(
+            (c) => `
+          <div class="card card-compact">
+            <div class="section-head" style="margin-bottom:8px;">
+              <h3 class="section-title" style="font-size:15.5px;">${esc(c.name)}</h3>
+              <div class="row-wrap">
+                <button class="btn btn-outline btn-xs" data-browse-comm="${esc(c.code)}">Browse</button>
+                <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { committee: c.code })}">Excel</a>
               </div>
-              <div class="row-wrap" style="margin-bottom:12px;gap:16px;">
-                <span class="text-sm muted">Documents: <strong style="color:var(--ink-900);">${c.document_count}</strong></span>
-                <span class="text-sm muted">Decisions: <strong style="color:var(--ink-900);">${c.decision_count}</strong></span>
-                ${c.earliest_date ? `<span class="text-sm muted">${esc(c.earliest_date)} &ndash; ${esc(c.latest_date)}</span>` : ""}
-              </div>
+            </div>
+            <div class="text-xs muted" style="margin-bottom:12px;">
+              <strong style="color:var(--ink-900);">${c.document_count}</strong> PDFs &middot;
+              <strong style="color:var(--ink-900);">${c.decision_count}</strong> decisions
+              ${c.earliest_date ? ` &middot; ${esc(c.earliest_date)} to ${esc(c.latest_date)}` : ""}
+            </div>
 
-              ${
-                c.subdivisions && c.subdivisions.length
-                  ? `
-                <div style="margin-top:12px;">
-                  <div class="field-label">Subdivisions (${c.subdivisions.length})</div>
-                  <div class="row-wrap" style="gap:8px;margin-top:4px;">
-                    ${c.subdivisions
-                      .map(
-                        (s) => `
-                      <button class="pill" data-browse-comm="${esc(c.code)}" data-browse-sub="${esc(s.name)}">
-                        ${esc(s.name)} (${s.decision_count})
-                      </button>`
-                      )
-                      .join("")}
-                  </div>
-                </div>`
-                  : ""
-              }
-
-              ${
-                c.yearly_coverage && c.yearly_coverage.length
-                  ? `
-                <div style="margin-top:16px;">
-                  <div class="field-label">Coverage by Year</div>
-                  <div class="row-wrap" style="gap:6px;margin-top:4px;">
-                    ${c.yearly_coverage
-                      .map((y) => `<span class="badge badge-slate">${esc(y.year)}: ${y.documents} docs</span>`)
-                      .join("")}
-                  </div>
-                </div>`
-                  : ""
-              }
-            </div>`
-            )
-            .join("")}
-        </div>
-
-        ${
-          data.inaccessible_sources && data.inaccessible_sources.length
-            ? `
-          <div class="card">
-            <h3 class="card-title">Inaccessible Sources (${data.inaccessible_sources.length})</h3>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Committee</th><th>URL</th><th>Error</th><th>Checked</th></tr></thead>
-                <tbody>
-                  ${data.inaccessible_sources
+            ${
+              c.subdivisions && c.subdivisions.length
+                ? `
+              <div style="margin-top:8px;">
+                <div class="field-label">Therapeutic Subdivisions (${c.subdivisions.length})</div>
+                <div class="pill-bar" style="max-height:140px;overflow-y:auto;padding-bottom:4px;">
+                  ${c.subdivisions
                     .map(
-                      (i) => `<tr><td>${esc(i.committee_code || "—")}</td><td class="mono">${esc(i.target_url)}</td><td>${esc(i.error_message)}</td><td>${esc(i.completed_at)}</td></tr>`
+                      (s) => `
+                    <button class="pill" style="height:28px;font-size:12px;padding:0 10px;" data-browse-comm="${esc(c.code)}" data-browse-sub="${esc(s.name)}">
+                      ${esc(s.name.replace(/^SEC\s*/i, ""))} (${s.decision_count})
+                    </button>`
                     )
                     .join("")}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              </div>`
+                : ""
+            }
           </div>`
-            : ""
-        }
+          )
+          .join("")}
       </div>
     `;
 

@@ -1,97 +1,78 @@
-/* Update Centre: Local Archive Backfill, Sync, Review Queue, and Publisher Tools — 1mg 8px Grid */
+/* Sync & Settings View — Clean Local Archive, Review Queue, Preferences & Collapsed Advanced Tools */
 
 window.UpdatesView = (() => {
   const esc = window.CDSCOCharts.esc;
 
   async function render(container) {
-    container.innerHTML = `<div class="loading-box">Loading update centre...</div>`;
-    const [updStatus, syncHist, rq] = await Promise.all([
+    container.innerHTML = `<div class="loading-box">Loading sync &amp; settings...</div>`;
+    const [updStatus, syncHist, rq, settingsData] = await Promise.all([
       CDSCOApi.getUpdateStatus(),
       CDSCOApi.getSyncHistory(),
       CDSCOApi.getReviewQueue("pending"),
+      CDSCOApi.getSettings(),
     ]);
 
-    const latestVer = (syncHist.database_versions && syncHist.database_versions[0]) || {};
+    const p = settingsData.preferences || {};
+    const d = settingsData.diagnostics || {};
 
     container.innerHTML = `
       <div class="stack">
-        <div class="grid-2">
-          <div class="card">
-            <h3 class="card-title">
-              <span>Local Archive &amp; Updates</span>
-              <span id="updStatusBadge" class="badge ${updStatus.status === "running" ? "badge-teal" : updStatus.status === "paused" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
-            </h3>
-            <p id="updLiveMsg" class="text-sm" style="margin:0 0 12px;">${esc(updStatus.message)}</p>
-            <div style="background:var(--border);height:8px;border-radius:999px;overflow:hidden;margin-bottom:8px;">
-              <div id="updProgressBar" style="width:${Math.min(100, updStatus.progress_percent || 0)}%;height:100%;background:var(--coral-500);transition:width 0.3s ease;"></div>
+        <!-- 1. Local Archive & Sync Card (Clean, Single Clear Primary Action) -->
+        <div class="card">
+          <div class="section-head" style="margin-bottom:10px;">
+            <div>
+              <h2 class="section-title">Local CDSCO Archive</h2>
+              <p class="section-sub" id="updLiveMsg">${esc(updStatus.message)}</p>
             </div>
-            <div id="updLiveCounts" class="text-xs muted" style="margin-bottom:16px;">
-              <strong>${updStatus.total_extracted || 0} / ${updStatus.total_discovered || 0} PDFs (${updStatus.progress_percent || 0}%)</strong>
-              &bull; Remaining: <strong>${updStatus.remaining_to_download || 0}</strong>
-              ${updStatus.total_failed ? `&bull; Failed: <strong>${updStatus.total_failed}</strong>` : ""}
-              &bull; ${updStatus.initial_backfill_completed ? "Incremental Mode" : "One-Time Backfill"}
-            </div>
-            <div class="row-wrap" style="margin-bottom:8px;">
-              <select id="batchYearSelect" class="select" style="width:128px;height:32px;font-size:13px;">
-                <option value="">All Years</option>
-                <option value="2026">2026</option>
-                <option value="2025">2025</option>
-                <option value="2024">2024</option>
-                <option value="2023">2023</option>
-                <option value="2022">2022</option>
-                <option value="2021">2021</option>
-                <option value="2020">2020</option>
-              </select>
-              ${
-                updStatus.status === "running"
-                  ? `<button class="btn btn-amber btn-sm" id="pauseUpdateBtn">Pause</button>`
-                  : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check New Releases" : "Download All Remaining"}</button>`
-              }
-              <button class="btn btn-outline btn-sm" id="extractSecYearBtn">SEC Year</button>
-              <button class="btn btn-outline btn-sm" id="extractSec50Btn">Next 50 SEC</button>
-            </div>
-            <div class="row-wrap">
-              <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Full Sync</button>
-              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Release</button>
-              <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh</button>
-            </div>
-            <div id="updateActionFeedback" class="text-xs" style="margin-top:8px;"></div>
+            <span id="updStatusBadge" class="badge ${updStatus.status === "running" ? "badge-teal" : updStatus.status === "paused" ? "badge-amber" : "badge-green"}">${esc(updStatus.status)}</span>
           </div>
 
-          <div class="card">
-            <h3 class="card-title">Shared Dataset Sync</h3>
-            <div class="detail-grid" style="margin-bottom:0;">
-              <div class="detail-kv"><div class="k">Shared Version</div><div class="v">${esc(latestVer.shared_dataset_version || "Local only")}</div></div>
-              <div class="detail-kv"><div class="k">Update Sequence</div><div class="v">#${esc(latestVer.last_incremental_seq ?? 0)}</div></div>
-              <div class="detail-kv"><div class="k">Schema</div><div class="v">${esc(latestVer.schema_version || "1.0.0")}</div></div>
-              <div class="detail-kv"><div class="k">PDF Archive</div><div class="v mono">${esc(updStatus.pdf_archive_dir || "")}</div></div>
-            </div>
+          <div class="progress-well" style="margin-bottom:10px;">
+            <div id="updProgressBar" class="progress-fill" style="width:${Math.min(100, updStatus.progress_percent || 0)}%;"></div>
           </div>
+
+          <div id="updLiveCounts" class="text-xs muted" style="margin-bottom:18px;">
+            <strong style="color:var(--ink-900);">${updStatus.total_extracted || 0} / ${updStatus.total_discovered || 0} PDFs (${updStatus.progress_percent || 0}%)</strong>
+            &middot; Remaining: <strong style="color:var(--ink-900);">${updStatus.remaining_to_download || 0}</strong>
+            ${updStatus.total_failed ? `&middot; Failed: ${updStatus.total_failed}` : ""}
+            &middot; ${updStatus.initial_backfill_completed ? "Incremental updates active" : "One-time download in progress"}
+          </div>
+
+          <div class="row-wrap" style="gap:10px;">
+            ${
+              updStatus.status === "running"
+                ? `<button class="btn btn-amber btn-sm" id="pauseUpdateBtn">Pause Download</button>`
+                : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check New CDSCO PDFs" : "Resume Download"}</button>`
+            }
+            <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Check for Updates</button>
+            <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export Master Excel</a>
+            <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Export CSV</a>
+          </div>
+          <div id="updateActionFeedback" class="text-xs" style="margin-top:10px;"></div>
         </div>
 
-        <div class="card">
-          <h3 class="card-title">Review Queue (${rq.total})</h3>
-          ${
-            rq.items.length === 0
-              ? `<div class="muted text-sm">No pending records.</div>`
-              : `
+        <!-- 2. Flagged Records Needing Quick Verification (Only shown if > 0) -->
+        ${
+          rq.items.length > 0
+            ? `
+          <div class="card">
+            <div class="section-head" style="margin-bottom:12px;">
+              <div>
+                <h2 class="section-title">Needs Review (${rq.total})</h2>
+                <p class="section-sub">Records extracted with low confidence or missing fields</p>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
-                  <tr>
-                    <th>Priority</th>
-                    <th>Drug / Product</th>
-                    <th>Committee &amp; Date</th>
-                    <th>Flags</th>
-                    <th>Actions</th>
-                  </tr>
+                  <tr><th>Drug / Product</th><th>Committee &amp; Date</th><th>Note</th><th>Actions</th></tr>
                 </thead>
                 <tbody>
                   ${rq.items
+                    .slice(0, 20)
                     .map(
                       (item) => `
                     <tr>
-                      <td><span class="badge ${item.priority === "high" ? "badge-rose" : "badge-amber"}">${esc(item.priority)}</span></td>
                       <td>
                         <strong>${esc(item.drug_name || "Missing Drug")}</strong>
                         <div class="text-xs muted">${esc(item.manufacturer_name || "—")}</div>
@@ -107,77 +88,91 @@ window.UpdatesView = (() => {
                     .join("")}
                 </tbody>
               </table>
-            </div>`
-          }
-        </div>
+            </div>
+          </div>`
+            : ""
+        }
 
+        <!-- 3. Local AI & Sync Preferences -->
         <div class="card">
-          <h3 class="card-title">Build Shared Release Package</h3>
+          <div class="section-head" style="margin-bottom:14px;">
+            <div>
+              <h2 class="section-title">AI &amp; Sync Preferences</h2>
+              <p class="section-sub">
+                Local AI: <strong style="color:var(--ink-900);">${d.ollama && d.ollama.available ? `Running (${esc(d.ollama.configured_model)})` : "Offline"}</strong>
+                &middot; OCR: <strong style="color:var(--ink-900);">${d.tesseract_available ? "Available" : "Not found"}</strong>
+              </p>
+            </div>
+          </div>
+          <div class="grid-2" style="margin-bottom:16px;">
+            <div>
+              <label class="field-label">Local Ollama Model</label>
+              <input type="text" id="prefOllamaModel" class="input" value="${esc(p.ollama_model || "qwen2.5:1.5b")}" placeholder="e.g. qwen2.5:1.5b" />
+            </div>
+            <div>
+              <label class="field-label">Ollama URL</label>
+              <input type="text" id="prefOllamaUrl" class="input" value="${esc(p.ollama_base_url || "http://127.0.0.1:11434")}" />
+            </div>
+            <div>
+              <label class="field-label">Automatic Startup Update</label>
+              <select id="prefAutoUpdate" class="select">
+                <option value="true" ${p.auto_update_on_startup === "true" ? "selected" : ""}>Enabled</option>
+                <option value="false" ${p.auto_update_on_startup === "false" ? "selected" : ""}>Disabled</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Download Concurrency (1&ndash;8)</label>
+              <input type="number" id="prefConcurrency" class="input" value="${esc(p.download_concurrency || "4")}" min="1" max="8" />
+            </div>
+          </div>
           <div class="row-wrap">
-            <select id="pubType" class="select" style="width:168px;height:36px;">
-              <option value="snapshot">Full Snapshot ZIP</option>
-              <option value="incremental">Incremental ZIP</option>
-            </select>
-            <input type="text" id="pubVersion" class="input" style="width:120px;height:36px;" value="v1" placeholder="v1" />
-            <label class="text-xs" style="display:flex;align-items:center;gap:6px;">
-              <input type="checkbox" id="pubIncludeLocal" checked /> Include local records
-            </label>
-            <button class="btn btn-primary btn-sm" id="buildPkgBtn">Build Package</button>
-          </div>
-          <div id="pubOutput" class="text-xs" style="margin-top:8px;"></div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <h3 class="card-title">Sync History</h3>
-            ${
-              syncHist.synchronization_history.length === 0
-                ? `<div class="muted text-sm">No sync runs yet.</div>`
-                : `
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Type</th><th>Version</th><th>Status</th><th>Delta</th></tr></thead>
-                  <tbody>
-                    ${syncHist.synchronization_history
-                      .slice(0, 8)
-                      .map(
-                        (s) => `
-                      <tr>
-                        <td>${esc(s.sync_type)}</td>
-                        <td>${esc(s.target_version || "—")}</td>
-                        <td><span class="badge ${s.status === "completed" || s.status === "up_to_date" ? "badge-green" : "badge-amber"}">${esc(s.status)}</span></td>
-                        <td>+${s.records_added} / ~${s.records_updated}</td>
-                      </tr>`
-                      )
-                      .join("")}
-                  </tbody>
-                </table>
-              </div>`
-            }
-          </div>
-
-          <div class="card">
-            <h3 class="card-title">Extraction Errors (${syncHist.extraction_errors.length})</h3>
-            ${
-              syncHist.extraction_errors.length === 0
-                ? `<div class="muted text-sm">None logged.</div>`
-                : `
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Stage</th><th>Message</th><th>At</th></tr></thead>
-                  <tbody>
-                    ${syncHist.extraction_errors
-                      .slice(0, 8)
-                      .map(
-                        (e) => `<tr><td><span class="badge badge-rose">${esc(e.error_stage)}</span></td><td class="text-xs">${esc(e.error_message)}</td><td class="text-xs muted">${esc(e.created_at)}</td></tr>`
-                      )
-                      .join("")}
-                  </tbody>
-                </table>
-              </div>`
-            }
+            <button class="btn btn-primary btn-sm" id="savePrefsBtn">Save Preferences</button>
+            <span id="savePrefsMsg" class="text-sm"></span>
           </div>
         </div>
+
+        <!-- 4. Advanced / Developer Tools (Folded Away by Default) -->
+        <details class="soft-fold">
+          <summary>Advanced Sync, Storage Paths &amp; Publisher Tools</summary>
+          <div class="stack" style="margin-top:16px;">
+            <div class="row-wrap" style="gap:8px;">
+              <select id="batchYearSelect" class="select" style="width:132px;height:34px;font-size:13px;">
+                <option value="">All Years</option>
+                <option value="2026">2026</option>
+                <option value="2025">2025</option>
+                <option value="2024">2024</option>
+                <option value="2023">2023</option>
+                <option value="2022">2022</option>
+              </select>
+              <button class="btn btn-outline btn-sm" id="extractSecYearBtn">Prioritize SEC Year</button>
+              <button class="btn btn-outline btn-sm" id="runSyncOnlyBtn">Check GitHub Release</button>
+              <button class="btn btn-outline btn-sm" id="refreshUpdatesBtn">Refresh Status</button>
+            </div>
+
+            <div class="detail-grid" style="margin-bottom:0;">
+              <div class="detail-kv"><div class="k">Database File</div><div class="v mono">${esc(d.database_path || "")}</div></div>
+              <div class="detail-kv"><div class="k">Local PDF Archive</div><div class="v mono">${esc(d.pdf_archive_dir || "")}</div></div>
+              <div class="detail-kv"><div class="k">GitHub Dataset Repo</div><div class="v mono">${esc(p.github_repo || "RishabhStark7/CDSCO_data")}</div></div>
+              <div class="detail-kv"><div class="k">Extraction Errors Logged</div><div class="v">${(syncHist.extraction_errors || []).length}</div></div>
+            </div>
+
+            <div>
+              <div class="field-label" style="margin-bottom:8px;">Build Shared Release Snapshot</div>
+              <div class="row-wrap">
+                <select id="pubType" class="select" style="width:168px;height:36px;">
+                  <option value="snapshot">Full Snapshot ZIP</option>
+                  <option value="incremental">Incremental ZIP</option>
+                </select>
+                <input type="text" id="pubVersion" class="input" style="width:110px;height:36px;" value="v1" />
+                <label class="text-xs" style="display:flex;align-items:center;gap:6px;">
+                  <input type="checkbox" id="pubIncludeLocal" checked /> Include local records
+                </label>
+                <button class="btn btn-outline btn-sm" id="buildPkgBtn">Build Package</button>
+              </div>
+              <div id="pubOutput" class="text-xs" style="margin-top:8px;"></div>
+            </div>
+          </div>
+        </details>
       </div>
     `;
 
@@ -187,18 +182,17 @@ window.UpdatesView = (() => {
       const orig = btn.textContent;
       btn.disabled = true;
       btn.textContent = "Working...";
-      if (fbEl) fbEl.innerHTML = `<span class="muted">Processing...</span>`;
       try {
         const res = await fn();
         if (fbEl && res && res.message) {
-          fbEl.innerHTML = `<span style="color:var(--ok-fg);font-weight:600;">${esc(res.message)}</span>`;
+          fbEl.innerHTML = `<span style="color:var(--z-green);font-weight:700;">${esc(res.message)}</span>`;
         }
         window.CDSCOApp.pollUpdateStatus();
         setTimeout(() => render(container), 450);
       } catch (err) {
         btn.disabled = false;
         btn.textContent = orig;
-        if (fbEl) fbEl.innerHTML = `<span style="color:var(--danger-fg);font-weight:600;">${esc(err.message)}</span>`;
+        if (fbEl) fbEl.innerHTML = `<span style="color:var(--z-danger);font-weight:700;">${esc(err.message)}</span>`;
       }
     }
 
@@ -210,19 +204,15 @@ window.UpdatesView = (() => {
 
     const resumeBtn = document.getElementById("extractAllRemainingBtn");
     if (resumeBtn) {
-      resumeBtn.addEventListener("click", (e) => {
-        const yr = document.getElementById("batchYearSelect").value || null;
-        return runBtnAction(e.currentTarget, () =>
-          updStatus.initial_backfill_completed && !yr
+      resumeBtn.addEventListener("click", (e) =>
+        runBtnAction(e.currentTarget, () =>
+          updStatus.initial_backfill_completed
             ? CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true })
-            : CDSCOApi.processPending({ limit: 0, year: yr })
-        );
-      });
+            : CDSCOApi.processPending({ limit: 0 })
+        )
+      );
     }
-    document.getElementById("extractSec50Btn").addEventListener("click", (e) => {
-      const yr = document.getElementById("batchYearSelect").value || null;
-      return runBtnAction(e.currentTarget, () => CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 50, year: yr }));
-    });
+
     document.getElementById("extractSecYearBtn").addEventListener("click", (e) => {
       const yr = document.getElementById("batchYearSelect").value || null;
       return runBtnAction(e.currentTarget, () => CDSCOApi.processPending({ committee_codes: ["SEC"], limit: 0, year: yr }));
@@ -237,9 +227,25 @@ window.UpdatesView = (() => {
     });
     container.querySelectorAll("[data-review-approve]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        await CDSCOApi.verifyDecision(Number(btn.getAttribute("data-review-approve")), { status: "Verified", notes: "Verified in Update Centre" });
+        await CDSCOApi.verifyDecision(Number(btn.getAttribute("data-review-approve")), { status: "Verified", notes: "Verified in Sync & Settings" });
         render(container);
       });
+    });
+
+    document.getElementById("savePrefsBtn").addEventListener("click", async () => {
+      const msg = document.getElementById("savePrefsMsg");
+      msg.textContent = "Saving...";
+      try {
+        await CDSCOApi.saveSettings({
+          ollama_base_url: document.getElementById("prefOllamaUrl").value.trim(),
+          ollama_model: document.getElementById("prefOllamaModel").value.trim(),
+          auto_update_on_startup: document.getElementById("prefAutoUpdate").value,
+          download_concurrency: document.getElementById("prefConcurrency").value.trim(),
+        });
+        msg.innerHTML = `<span style="color:var(--z-green);font-weight:700;">Saved.</span>`;
+      } catch (err) {
+        msg.innerHTML = `<span style="color:var(--z-danger);">${esc(err.message)}</span>`;
+      }
     });
 
     document.getElementById("buildPkgBtn").addEventListener("click", async () => {
@@ -251,7 +257,7 @@ window.UpdatesView = (() => {
           version: document.getElementById("pubVersion").value.trim() || "v1",
           include_unverified: document.getElementById("pubIncludeLocal").checked,
         });
-        outEl.innerHTML = `<div class="alert alert-teal mono">${esc(res.zip_path)}<br/>SHA-256: ${esc(res.sha256)}</div>`;
+        outEl.innerHTML = `<div class="notice-well mono">${esc(res.zip_path)}<br/>SHA-256: ${esc(res.sha256)}</div>`;
       } catch (err) {
         outEl.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
       }
@@ -268,10 +274,10 @@ window.UpdatesView = (() => {
     if (msg) msg.textContent = st.message || "";
     bar.style.width = `${Math.min(100, st.progress_percent || 0)}%`;
     counts.innerHTML = `
-      <strong>${st.total_extracted || 0} / ${st.total_discovered || 0} PDFs (${st.progress_percent || 0}%)</strong>
-      &bull; Remaining: <strong>${st.remaining_to_download || 0}</strong>
-      ${st.total_failed ? `&bull; Failed: <strong>${st.total_failed}</strong>` : ""}
-      &bull; ${st.initial_backfill_completed ? "Incremental Mode" : "One-Time Backfill"}
+      <strong style="color:var(--ink-900);">${st.total_extracted || 0} / ${st.total_discovered || 0} PDFs (${st.progress_percent || 0}%)</strong>
+      &middot; Remaining: <strong style="color:var(--ink-900);">${st.remaining_to_download || 0}</strong>
+      ${st.total_failed ? `&middot; Failed: ${st.total_failed}` : ""}
+      &middot; ${st.initial_backfill_completed ? "Incremental updates active" : "One-time download in progress"}
     `;
   }
 

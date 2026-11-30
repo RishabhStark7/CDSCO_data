@@ -1,4 +1,4 @@
-/* Full-Page AI Assistant View — Clean 1mg Theme, Zero Redundant AI Badges */
+/* Full-Screen AI Assistant View — Clean Skeuomorphic Chat */
 
 window.ChatbotView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -24,36 +24,32 @@ window.ChatbotView = (() => {
 
     container.innerHTML = `
       <div class="stack">
-        ${
-          !(status.available && status.model_installed)
-            ? `
-          <div class="card" style="padding:16px 24px;">
-            <div class="row-wrap" style="justify-content:space-between;">
-              <div class="text-sm">
-                <strong>Ollama Offline</strong> &mdash; Running on local regulatory database search.
-              </div>
-              <button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure Ollama</button>
-            </div>
-          </div>`
-            : ""
-        }
-
         <div class="card">
-          <div class="pill-bar" id="chatSampleChips">
+          <div class="section-head" style="margin-bottom:14px;">
+            <div>
+              <h2 class="section-title">Ask Regulatory AI</h2>
+              <p class="section-sub">
+                ${status.available && status.model_installed ? `Local AI active (${esc(status.configured_model)})` : "Database search mode (local AI offline)"}
+              </p>
+            </div>
+            ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure AI</button>` : ""}
+          </div>
+
+          <div class="pill-bar" id="chatSampleChips" style="margin-bottom:16px;">
             ${SAMPLES.map((s) => `<button class="pill" data-q="${esc(s)}">${esc(s)}</button>`).join("")}
           </div>
 
           <div class="chat-messages" id="chatMessages">
             ${
               history.length === 0
-                ? `<div class="muted text-sm" style="padding:24px 8px;">Ask a question about CDSCO committee recommendations, approvals, FDCs, or manufacturers.</div>`
+                ? `<div class="muted text-sm" style="padding:24px 8px;">Ask about drug approvals, Phase IV/PMS, FDCs, or committee recommendations.</div>`
                 : ""
             }
           </div>
 
-          <div class="row-wrap">
+          <div class="row-wrap" style="gap:8px;">
             <input type="text" id="chatInput" class="input" style="flex:1;"
-              placeholder="Ask about approvals, SEC/DTAB/TC decisions, FDCs, or prohibitions..." />
+              placeholder="Ask a question..." />
             <button class="btn btn-primary" id="chatSendBtn">Send</button>
           </div>
         </div>
@@ -96,12 +92,12 @@ window.ChatbotView = (() => {
                 ${d.citations
                   .map(
                     (c) => `
-                  <div class="row-wrap" style="justify-content:space-between;background:var(--surface-subtle);padding:8px 12px;border-radius:8px;font-size:12.5px;">
+                  <div class="row-wrap" style="justify-content:space-between;background:var(--well-bottom);padding:8px 12px;border-radius:10px;font-size:12.5px;">
                     <div>
-                      <strong>${esc(c.drug_name || "Record")}</strong> &bull; ${esc(c.committee)} (${esc(c.meeting_date || "—")})
+                      <strong>${esc(c.drug_name || "Record")}</strong> &middot; ${esc(c.committee)} (${esc(c.meeting_date || "—")})
                     </div>
                     <div class="row-wrap">
-                      <button class="btn btn-outline btn-xs" data-open-dec="${c.decision_id}">View</button>
+                      <button class="btn btn-outline btn-xs" data-open-dec="${c.decision_id}">Details</button>
                       ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
                     </div>
                   </div>`
@@ -112,13 +108,13 @@ window.ChatbotView = (() => {
           }
 
           if (d.records_found === 0 && d.external_search) {
-            extraHtml += SearchView.renderExternalSearchBlock(d.external_search, true);
+            extraHtml += `<div style="margin-top:12px;">${SearchView.renderExternalSearchBlock(d.external_search, true)}</div>`;
           }
 
           return `
             <div class="chat-bubble bot">
               <div style="margin-bottom:8px;">
-                <span class="badge ${stBadge}">${esc(st.status_category || "Status Unknown")}</span>
+                <span class="badge ${stBadge}">${esc(st.status_category || "Status")}</span>
               </div>
               <div class="text-sm">${formatBotHtml(d.answer)}</div>
               ${extraHtml}
@@ -167,7 +163,7 @@ window.ChatbotView = (() => {
     document.getElementById("chatSendBtn").addEventListener("click", () => sendQuestion());
     inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") sendQuestion(); });
     const cfgBtn = document.getElementById("goOllamaSettings");
-    if (cfgBtn) cfgBtn.addEventListener("click", () => window.CDSCOApp.navigate("settings"));
+    if (cfgBtn) cfgBtn.addEventListener("click", () => window.CDSCOApp.navigate("updates"));
     document.querySelectorAll("#chatSampleChips button").forEach((btn) => {
       btn.addEventListener("click", () => sendQuestion(btn.getAttribute("data-q")));
     });

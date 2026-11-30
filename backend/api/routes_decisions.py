@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from backend.database.repository import RegulatoryRepository
+from backend.search.approval_intelligence import evaluate_decision_approval_signal
 from backend.search.engine import RegulatorySearchEngine
 
 router = APIRouter(prefix="/api", tags=["decisions"])
@@ -76,6 +77,7 @@ def get_decision_detail(request: Request, decision_id: int):
                 (decision_id,),
             ).fetchall()
         ]
+        dec["approval_signal"] = evaluate_decision_approval_signal(dec)
         return dec
 
 

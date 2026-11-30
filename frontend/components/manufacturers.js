@@ -1,4 +1,4 @@
-/* Manufacturer Search & Regulatory Submission History View */
+/* Manufacturers Directory & Submission History — Clean 2-Pane View */
 
 window.ManufacturersView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -6,24 +6,26 @@ window.ManufacturersView = (() => {
   async function render(container) {
     container.innerHTML = `
       <div class="stack">
-        <div class="card">
-          <div class="row-wrap">
-            <input type="text" id="mfrSearchInput" class="input" style="max-width:424px;"
-              placeholder="Search manufacturer or applicant..." />
+        <div class="card card-compact">
+          <div class="row-wrap" style="gap:8px;">
+            <input type="text" id="mfrSearchInput" class="input" style="max-width:400px;"
+              placeholder="Search company or applicant name..." />
             <button class="btn btn-primary" id="mfrSearchBtn">Search</button>
           </div>
         </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3 class="card-title">Manufacturers</h3>
-            <div id="mfrList">Loading...</div>
+        <div class="grid-2" style="align-items:start;">
+          <div class="card card-compact">
+            <div class="section-head" style="margin-bottom:10px;">
+              <h3 class="section-title" style="font-size:15px;">Companies</h3>
+            </div>
+            <div id="mfrList" class="muted text-sm">Loading...</div>
           </div>
-          <div class="card">
-            <h3 class="card-title">
-              <span id="mfrHistTitle">Select a manufacturer</span>
-              <span id="mfrExportBtns"></span>
-            </h3>
-            <div id="mfrHistory" class="muted text-sm">Select any manufacturer to view decisions and export history.</div>
+          <div class="card card-compact">
+            <div class="section-head" style="margin-bottom:10px;">
+              <h3 class="section-title" style="font-size:15px;" id="mfrHistTitle">Select a company</h3>
+              <span id="mfrExportBtns" class="row-wrap"></span>
+            </div>
+            <div id="mfrHistory" class="muted text-sm">Choose any company on the left to see its CDSCO decisions and approvals.</div>
           </div>
         </div>
       </div>
@@ -38,22 +40,24 @@ window.ManufacturersView = (() => {
     async function loadManufacturers(q = "") {
       const data = await CDSCOApi.getManufacturers(q);
       if (!data.manufacturers.length) {
-        listEl.innerHTML = `<div class="muted text-sm">No matching manufacturers indexed.</div>`;
+        listEl.innerHTML = `<div class="muted text-sm">No matching companies found.</div>`;
         return;
       }
       listEl.innerHTML = `
-        <div class="table-wrap">
+        <div class="table-wrap" style="max-height:540px;overflow-y:auto;">
           <table class="data-table">
-            <thead><tr><th>Manufacturer</th><th>Location</th><th>Decisions</th><th>Latest Meeting</th></tr></thead>
+            <thead><tr><th>Company</th><th>Records</th><th>Latest</th></tr></thead>
             <tbody>
               ${data.manufacturers
                 .map(
                   (m) => `
                 <tr class="clickable-row" data-mfr="${esc(m.canonical_name)}">
-                  <td><strong>${esc(m.canonical_name)}</strong></td>
-                  <td class="text-xs muted">${esc(m.location || "—")}</td>
-                  <td><span class="badge badge-teal">${m.decision_count}</span></td>
-                  <td class="text-xs">${esc(m.latest_meeting_date || "—")}</td>
+                  <td>
+                    <strong>${esc(m.canonical_name)}</strong>
+                    ${m.location ? `<div class="text-xs muted">${esc(m.location)}</div>` : ""}
+                  </td>
+                  <td><span class="badge badge-slate">${m.decision_count}</span></td>
+                  <td class="text-xs muted" style="white-space:nowrap;">${esc(m.latest_meeting_date || "—")}</td>
                 </tr>`
                 )
                 .join("")}
@@ -73,24 +77,29 @@ window.ManufacturersView = (() => {
         <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q: mfrName, mode: "manufacturer" })}">CSV</a>
       `;
       histEl.innerHTML = `<div class="loading-box">Loading history...</div>`;
-      const res = await CDSCOApi.search({ q: mfrName, mode: "manufacturer", sort: "newest" });
+      const res = await CDSCOApi.search({ q: mfrName, mode: "manufacturer", sort: "newest", limit: 150 });
       if (!res.results.length) {
-        histEl.innerHTML = `<div class="muted text-sm">No decisions found for this manufacturer.</div>`;
+        histEl.innerHTML = `<div class="muted text-sm">No decisions found for this company.</div>`;
         return;
       }
-      histEl.innerHTML = res.results
-        .map(
-          (r) => `
-          <div style="border-bottom:1px solid var(--border);padding:10px 0;cursor:pointer;" data-dec-id="${r.id}">
-            <div class="row-wrap" style="justify-content:space-between;">
-              <strong>${esc(r.drug_name || "Proposal")}</strong>
-              <span class="badge ${SearchView.classBadge(r.decision_classification)}">${esc(r.decision_classification)}</span>
-            </div>
-            <div class="text-xs muted">${esc(r.meeting_date || "N/A")} &bull; ${esc(r.committee_name)} ${r.subdivision_name ? "(" + esc(r.subdivision_name) + ")" : ""}</div>
-            <div class="text-sm" style="margin-top:4px;">${esc((r.recommendation_summary || "").slice(0, 220))}</div>
-          </div>`
-        )
-        .join("");
+      histEl.innerHTML = `
+        <div class="stack" style="gap:10px;max-height:540px;overflow-y:auto;padding-right:4px;">
+          ${res.results
+            .map((r) => {
+              const st = OverviewView.shortStatusLabel(r);
+              return `
+                <div class="decision-card" style="padding:14px 16px;" data-dec-id="${r.id}">
+                  <div class="dc-top">
+                    <div class="dc-drug" style="font-size:14px;">${esc(r.drug_name || "Proposal")}</div>
+                    <span class="badge ${st.cls}">${esc(st.text)}</span>
+                  </div>
+                  <div class="dc-meta">${esc(r.meeting_date || "—")} &middot; ${esc(r.committee_code || r.committee_name)}${r.subdivision_name ? " (" + esc(r.subdivision_name.replace(/^SEC\s*/i, "")) + ")" : ""}</div>
+                  <div class="dc-summary">${esc((r.recommendation_summary || "").slice(0, 170))}</div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      `;
       histEl.querySelectorAll("[data-dec-id]").forEach((el) => {
         el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-dec-id"))));
       });
