@@ -5,11 +5,37 @@ window.OverviewView = (() => {
   let activeFeedFilter = "approvals";
 
   function shortStatusLabel(r) {
+    if (r.restriction_signal && r.restriction_signal.is_restricted) {
+      const rs = r.restriction_signal;
+      const gaz = rs.gazette_number ? `${rs.gazette_number}` : "";
+      if (rs.category === "banned_sale") {
+        return { text: rs.is_banned_for_sale ? "Banned (Sec. 26A)" : "Banned (Stayed)", cls: "negative", basis: gaz || "Sec. 26A" };
+      }
+      if (rs.category === "schedule_control") {
+        return { text: "Schedule control", cls: "warn", basis: gaz || "Drugs Rules, 1945" };
+      }
+      if (rs.category === "adr_safety") {
+        return { text: "ADR alert", cls: "warn", basis: "Label safety update" };
+      }
+      if (rs.category === "restricted_use") {
+        return { text: "Restricted", cls: "warn", basis: gaz || "CDSCO order" };
+      }
+      return { text: "Prohibition", cls: "negative", basis: "" };
+    }
     if (r.approval_signal && r.approval_signal.is_inferred_approved) {
       return { text: "Approved", cls: "positive", basis: approvalBasisShort(r.approval_signal) };
     }
     const raw = r.decision_classification || "";
     const low = raw.toLowerCase();
+    if (low.includes("banned") || low.includes("sec. 26a")) {
+      return { text: "Banned (Sec. 26A)", cls: "negative", basis: r.application_number || r.meeting_number || "" };
+    }
+    if (low.includes("restricted / regulated")) {
+      return { text: "Restricted", cls: "warn", basis: r.application_number || r.meeting_number || "" };
+    }
+    if (low.includes("safety / adr")) {
+      return { text: "ADR alert", cls: "warn", basis: "Label safety update" };
+    }
     if (low.includes("prohibition")) return { text: "Prohibition", cls: "negative", basis: "" };
     if (low.includes("not recommended")) return { text: "Not recommended", cls: "negative", basis: "" };
     if (low.includes("approval") || low.includes("permission") || low.includes("clinical trial recommended")) {
@@ -52,6 +78,7 @@ window.OverviewView = (() => {
     const st = shortStatusLabel(r);
     const { drug, mfr } = displayDrugAndMfr(r);
     const snippet = CDSCOCharts.cleanText(
+      (r.restriction_signal && r.restriction_signal.evidence_excerpt) ||
       (r.approval_signal && r.approval_signal.evidence_excerpt) ||
       r.recommendation_summary ||
       r.exact_recommendation ||
@@ -196,6 +223,7 @@ window.OverviewView = (() => {
 
             <div class="tab-strip" id="homeFeedPills" style="margin-bottom:16px;">
               <button class="tab-chip ${activeFeedFilter === "approvals" ? "active" : ""}" data-feed="approvals">Approved</button>
+              <button class="tab-chip ${activeFeedFilter === "restrictions" ? "active" : ""}" data-feed="restrictions">Banned / restricted</button>
               <button class="tab-chip ${activeFeedFilter === "latest" ? "active" : ""}" data-feed="latest">Latest</button>
               <button class="tab-chip ${activeFeedFilter === "phase4" ? "active" : ""}" data-feed="phase4">Phase IV / PMS</button>
               <button class="tab-chip ${activeFeedFilter === "phase3" ? "active" : ""}" data-feed="phase3">Phase III cleared</button>
@@ -244,6 +272,9 @@ window.OverviewView = (() => {
         let rows = [];
         if (filterKey === "approvals") {
           const d = await CDSCOApi.getApprovedSignals({ signal: "all", limit: 10 });
+          rows = d.results || [];
+        } else if (filterKey === "restrictions") {
+          const d = await CDSCOApi.getRestrictions({ category: "all", limit: 10 });
           rows = d.results || [];
         } else if (filterKey === "phase4") {
           const d = await CDSCOApi.getApprovedSignals({ signal: "phase4_pms", limit: 10 });
@@ -316,7 +347,9 @@ window.OverviewView = (() => {
     }
 
     document.getElementById("seeAllFeedLink").addEventListener("click", () => {
-      if (["approvals", "phase4", "phase3"].includes(activeFeedFilter)) {
+      if (activeFeedFilter === "restrictions") {
+        window.CDSCOApp.navigate("restrictions", { category: "all" });
+      } else if (["approvals", "phase4", "phase3"].includes(activeFeedFilter)) {
         window.CDSCOApp.navigate("approved", { signal: activeFeedFilter === "phase4" ? "phase4_pms" : activeFeedFilter === "phase3" ? "phase3_cleared" : "all" });
       } else if (["SEC", "DTAB", "TC"].includes(activeFeedFilter)) {
         window.CDSCOApp.navigate("search", { query: "", filters: { committee: activeFeedFilter } });

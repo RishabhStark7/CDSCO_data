@@ -18,6 +18,11 @@ DEFAULT_GITHUB_REPO = os.environ.get("CDSCO_GITHUB_REPO", "RishabhStark7/CDSCO_d
 DEFAULT_CDSCO_BASE_URL = "https://cdsco.gov.in"
 DEFAULT_CDSCO_COMMITTEES_URL = "https://cdsco.gov.in/opencms/opencms/en/Committees/"
 DEFAULT_CDSCO_APPROVED_DRUGS_URL = "https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/"
+DEFAULT_CDSCO_BANNED_DRUGS_URL = "https://cdsco.gov.in/opencms/opencms/en/Drugs/FDC/"
+DEFAULT_CDSCO_GAZETTE_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Gazette-Notifications/"
+DEFAULT_CDSCO_ADR_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Adverse-Drug-Reaction-related-Notifications/"
+DEFAULT_CDSCO_CIRCULARS_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Circulars/"
+DEFAULT_CDSCO_PUBLIC_NOTICES_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Public-Notices/"
 
 # Default local Ollama settings
 DEFAULT_OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -39,6 +44,9 @@ CONTROLLED_CLASSIFICATIONS: tuple[str, ...] = (
     "Package Insert Update Recommended",
     "Indication Expansion Recommended",
     "Prohibition Recommended",
+    "Banned / Prohibited (Sec. 26A)",
+    "Restricted / Regulated",
+    "Safety / ADR Label Update",
     "Regulatory Amendment Recommended",
     "Further Review Required",
     "Referred to Another Committee",
@@ -96,6 +104,18 @@ CORE_COMMITTEES: list[dict[str, str]] = [
         "name": "CDSCO Approved New Drugs",
         "url_path": "/opencms/opencms/en/Approval_new/Approved-New-Drugs/",
         "description": "Official CDSCO New Drugs Division yearly lists of approved single salts and fixed-dose combinations (FDCs).",
+    },
+    {
+        "code": "BANNED_DRUGS",
+        "name": "CDSCO Banned Drugs (Sec. 26A)",
+        "url_path": "/opencms/opencms/en/Drugs/FDC/",
+        "description": "Official CDSCO / MoHFW Gazette Notifications prohibiting manufacture, sale, and distribution of single drugs and FDCs under Section 26A / 10A.",
+    },
+    {
+        "code": "REGULATORY_RESTRICTIONS",
+        "name": "CDSCO Regulatory Restrictions & Safety Alerts",
+        "url_path": "/opencms/opencms/en/Notifications/Gazette-Notifications/",
+        "description": "Official CDSCO restricted FDCs, Schedule H1/H/G/K sale controls, pediatric/dosage restrictions, cancellations, and ADR safety label-update directives.",
     },
 ]
 

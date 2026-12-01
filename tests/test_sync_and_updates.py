@@ -185,6 +185,10 @@ def test_one_time_backfill_then_incremental_only_no_redownload(
 
     monkeypatch.setattr("backend.updates.worker.check_internet_connectivity", lambda timeout=3.0: True)
     monkeypatch.setattr("backend.updates.worker.CDSCODiscoveryClient.discover_all", fake_discover_all)
+    monkeypatch.setattr(
+        "backend.updates.worker.CDSCODiscoveryClient.discover_banned_and_restricted_documents",
+        lambda self: {"banned_documents": [], "restriction_documents": [], "adr_entries": [], "inaccessible_urls": []},
+    )
     monkeypatch.setattr("backend.updates.worker.PDFDownloader.download", fake_download)
 
     worker = UpdateWorker(temp_db)

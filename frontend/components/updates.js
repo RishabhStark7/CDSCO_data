@@ -24,6 +24,17 @@ window.UpdatesView = (() => {
       fdcs: 0,
       source_url: "https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/",
     };
+    const rs = updStatus.restrictions_archive || {
+      total_discovered: 0,
+      total_extracted: 0,
+      remaining: 0,
+      progress_percent: 0,
+      total_records: 0,
+      banned_sale: 0,
+      restricted_use: 0,
+      adr_safety: 0,
+      source_url: "https://cdsco.gov.in/opencms/opencms/en/Drugs/FDC/",
+    };
 
     container.innerHTML = `
       <div class="stack">
@@ -75,6 +86,31 @@ window.UpdatesView = (() => {
               <button class="btn btn-outline btn-sm" id="syncApprovedDrugsBtn">Sync approved drugs</button>
               <a class="btn btn-outline btn-sm" href="/api/export/approved/xlsx?signal=official_approved">Export approved Excel</a>
               <a class="btn btn-ghost btn-sm" href="${esc(ad.source_url)}" target="_blank" rel="noopener noreferrer">CDSCO source page</a>
+            </div>
+          </div>
+
+          <!-- Dedicated CDSCO Banned Drugs (Sec. 26A), Gazette Restrictions & ADR Safety Alerts Section -->
+          <div style="margin-top:20px;padding-top:20px;border-top:1px solid var(--hairline);">
+            <div class="section-head" style="margin-bottom:8px;">
+              <div>
+                <div style="font-size:14px;font-weight:500;color:var(--text-primary);">Bans and regulatory restrictions (Sec. 26A, Gazette and ADR)</div>
+                <div id="rsLiveMeta" class="text-xs muted tabular" style="margin-top:2px;">
+                  ${rs.total_records.toLocaleString()} records &middot; ${rs.banned_sale.toLocaleString()} banned for sale &middot; ${rs.restricted_use.toLocaleString()} restricted &middot; ${rs.adr_safety.toLocaleString()} ADR alerts
+                </div>
+              </div>
+              <span id="rsLiveCounts" class="mono muted">
+                ${rs.total_extracted.toLocaleString()} / ${rs.total_discovered.toLocaleString()} sources
+              </span>
+            </div>
+
+            <div class="progress-well" style="margin-bottom:12px;">
+              <div id="rsProgressBar" class="progress-fill" style="width:${Math.min(100, rs.progress_percent || 0)}%;background:var(--sem-negative);"></div>
+            </div>
+
+            <div class="row-wrap" style="gap:8px;">
+              <button class="btn btn-outline btn-sm" id="syncRestrictionsBtn">Sync bans and restrictions</button>
+              <a class="btn btn-outline btn-sm" href="/api/export/restrictions/xlsx">Export bans Excel</a>
+              <a class="btn btn-ghost btn-sm" href="${esc(rs.source_url)}" target="_blank" rel="noopener noreferrer">CDSCO FDC / ban portal</a>
             </div>
           </div>
 
@@ -213,6 +249,10 @@ window.UpdatesView = (() => {
       )
     );
 
+    document.getElementById("syncRestrictionsBtn").addEventListener("click", (e) =>
+      runBtnAction(e.currentTarget, () => CDSCOApi.syncRestrictions())
+    );
+
     const pauseBtn = document.getElementById("pauseUpdateBtn");
     if (pauseBtn) pauseBtn.addEventListener("click", (e) => runBtnAction(e.currentTarget, () => CDSCOApi.pauseUpdate()));
 
@@ -294,6 +334,15 @@ window.UpdatesView = (() => {
       if (adBar) adBar.style.width = `${Math.min(100, ad.progress_percent || 0)}%`;
       if (adCounts) adCounts.textContent = `${(ad.total_extracted || 0).toLocaleString()} / ${(ad.total_discovered || 0).toLocaleString()} PDFs`;
       if (adMeta) adMeta.textContent = `${(ad.total_records || 0).toLocaleString()} records · ${(ad.single_salts || 0).toLocaleString()} single salts · ${(ad.fdcs || 0).toLocaleString()} FDCs`;
+    }
+    const rs = st.restrictions_archive;
+    if (rs) {
+      const rsBar = document.getElementById("rsProgressBar");
+      const rsCounts = document.getElementById("rsLiveCounts");
+      const rsMeta = document.getElementById("rsLiveMeta");
+      if (rsBar) rsBar.style.width = `${Math.min(100, rs.progress_percent || 0)}%`;
+      if (rsCounts) rsCounts.textContent = `${(rs.total_extracted || 0).toLocaleString()} / ${(rs.total_discovered || 0).toLocaleString()} sources`;
+      if (rsMeta) rsMeta.textContent = `${(rs.total_records || 0).toLocaleString()} records · ${(rs.banned_sale || 0).toLocaleString()} banned for sale · ${(rs.restricted_use || 0).toLocaleString()} restricted · ${(rs.adr_safety || 0).toLocaleString()} ADR alerts`;
     }
   }
 

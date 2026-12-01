@@ -14,6 +14,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 
 from backend.search.approval_intelligence import list_all_approval_evidence
 from backend.search.engine import RegulatorySearchEngine
+from backend.search.restriction_intelligence import list_all_restrictions
 
 router = APIRouter(prefix="/api/export", tags=["export"])
 
@@ -256,4 +257,75 @@ def export_approved_signals_xlsx(
         out,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="cdsco_approved_drugs_{stamp}.xlsx"'},
+    )
+
+
+@router.get("/restrictions/xlsx")
+def export_restrictions_xlsx(
+    request: Request,
+    category: str = Query("all"),
+    drug_type: str = Query("all"),
+    q: str = Query(""),
+):
+    data = list_all_restrictions(
+        request.app.state.db, category=category, drug_type=drug_type, query=q, limit=10000
+    )
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Bans & Restrictions"
+    headers = [
+        "Notification / Order Date",
+        "Category",
+        "Gazette / Ref No.",
+        "Type (Single Salt / FDC)",
+        "Drug / Formulation",
+        "Active Ingredients",
+        "Restriction / Ban Basis",
+        "Conditions / Legal Status Note",
+        "Full Order / Summary",
+        "Source",
+        "Original CDSCO PDF URL",
+        "Page No.",
+    ]
+    ws.append(headers)
+    header_fill = PatternFill(start_color="171717", end_color="171717", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=10)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+
+    for r in data["results"]:
+        sig = r.get("restriction_signal") or {}
+        ws.append([
+            r.get("meeting_date") or "",
+            sig.get("category_label") or "",
+            sig.get("gazette_number") or r.get("application_number") or "",
+            sig.get("drug_type_label") or ("FDC" if r.get("is_fdc") else "Single Salt"),
+            r.get("drug_name") or "",
+            r.get("active_ingredients_text") or "",
+            sig.get("restriction_basis") or "",
+            r.get("conditions") or "",
+            r.get("exact_recommendation") or "",
+            r.get("committee_name") or "",
+            r.get("original_pdf_url") or "",
+            r.get("source_page_number") or "",
+        ])
+
+    for col_idx, h in enumerate(headers, start=1):
+        col_letter = ws.cell(row=1, column=col_idx).column_letter
+        ws.column_dimensions[col_letter].width = (
+            44 if h in ("Full Order / Summary", "Conditions / Legal Status Note", "Original CDSCO PDF URL") else 22
+        )
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="cdsco_banned_restricted_drugs_{stamp}.xlsx"'},
     )

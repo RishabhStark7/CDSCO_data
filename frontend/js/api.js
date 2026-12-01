@@ -50,12 +50,15 @@ window.CDSCOApi = (() => {
     getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),
     getDrugs: (params = {}) => request(`/api/drugs${qs(params)}`),
     getApprovedSignals: (params = {}) => request(`/api/approvals/inferred${qs(params)}`),
+    getRestrictions: (params = {}) => request(`/api/restrictions${qs(params)}`),
     getChatStatus: () => request("/api/chat/status"),
     askChat: (question, confirm_normalized = false) =>
       request("/api/chat", { method: "POST", body: JSON.stringify({ question, confirm_normalized }) }),
     getUpdateStatus: () => request("/api/updates/status"),
     triggerUpdate: (payload = {}) =>
       request("/api/updates/trigger", { method: "POST", body: JSON.stringify(payload) }),
+    syncRestrictions: () =>
+      request("/api/updates/sync-restrictions", { method: "POST" }),
     processPending: (payload = {}) =>
       request("/api/updates/process-pending", { method: "POST", body: JSON.stringify(payload) }),
     pauseUpdate: () =>

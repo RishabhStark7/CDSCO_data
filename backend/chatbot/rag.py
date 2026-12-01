@@ -12,6 +12,10 @@ from backend.search.approval_intelligence import (
     evaluate_decision_approval_signal,
     list_all_approval_evidence,
 )
+from backend.search.restriction_intelligence import (
+    evaluate_decision_restriction_signal,
+    list_all_restrictions,
+)
 from backend.search.engine import RegulatorySearchEngine
 from backend.search.external import (
     NO_RESULT_LEGAL_DISCLAIMER,
@@ -19,15 +23,16 @@ from backend.search.external import (
     build_external_search_links,
 )
 
-SYSTEM_PROMPT = """You are a pharmaceutical regulatory intelligence assistant for Indian CDSCO committee records.
+SYSTEM_PROMPT = """You are a pharmaceutical regulatory intelligence assistant for Indian CDSCO records.
 STRICT RULES:
-1. Answer ONLY using the provided verified database records below. NEVER invent drugs, dates, meetings, manufacturers, or approvals.
-2. APPROVAL INTELLIGENCE RULE: If the assessed status shows an independently verified Gazette/CDSCO approval OR a positive Phase IV / Post-Marketing Surveillance (PMS) study approval/recommendation OR a Phase III cleared / Phase III waiver granted / manufacture-or-import-and-market recommendation, explicitly state that the drug is treated as APPROVED on that basis, cite the exact meeting date, committee, manufacturer, and evidence excerpt, while transparently noting if formal Gazette notification is not separately verified.
-3. Other committee recommendations (e.g. Phase I/II trials, deferred, additional data requested, or rejected waivers) NEVER establish approval.
-4. A committee recommendation for prohibition NEVER alone establishes a legally effective government ban unless an independent Gazette notification is verified.
-5. For multi-ingredient queries, NEVER discuss partial combinations as matching results.
-6. Always cite the committee, meeting date, manufacturer (if present), agenda/serial number, and source PDF reference for every claim.
-7. Keep answers concise, structured, and legally precise."""
+1. Answer ONLY using the provided verified database records below. NEVER invent drugs, dates, meetings, manufacturers, Gazette numbers, or approvals.
+2. STATUTORY BAN & RESTRICTION PRIORITY RULE: If the records contain an official MoHFW / CDSCO Gazette Notification banning a drug or FDC for manufacture/sale under Section 26A or 10A (`Banned / Prohibited (Sec. 26A)`), state this prominently FIRST with the exact Gazette notification number (S.O./G.S.R.) and date, and note any court stay or scope limit (e.g., dosage >100 mg, pediatric <4 yrs, or veterinary use). Always mention any active Schedule H1/G/K restrictions, restricted FDC orders, or CDSCO ADR safety label-update directives alongside approval status.
+3. APPROVAL INTELLIGENCE RULE: If the assessed status shows an official CDSCO Approved New Drug listing OR an independently verified Gazette/CDSCO approval OR a positive Phase IV / Post-Marketing Surveillance (PMS) study approval/recommendation OR a Phase III cleared / Phase III waiver granted / manufacture-or-import-and-market recommendation, explicitly state that the drug is treated as APPROVED on that basis, cite the exact date, source/committee, manufacturer, and evidence excerpt.
+4. Other committee recommendations (e.g. Phase I/II trials, deferred, additional data requested, or rejected waivers) NEVER establish approval.
+5. A committee recommendation for prohibition (e.g. DTAB/SEC minutes) NEVER alone establishes a legally effective government ban unless an official Section 26A Gazette notification is verified.
+6. For multi-ingredient queries, NEVER discuss partial combinations as matching results.
+7. Always cite the committee/source, date, Gazette/agenda number, manufacturer (if present), and source PDF reference for every claim.
+8. Keep answers concise, structured, and legally precise."""
 
 
 def _interpret_question(question: str) -> dict[str, Any]:
@@ -55,14 +60,17 @@ def _interpret_question(question: str) -> dict[str, Any]:
     classification_filter = None
     fdc_only = False
 
-    if re.search(r"\b(?:list|show|all|which)\b.*\b(?:phase\s*(?:4|iv|3|iii)|pms|post[\s\-]*market|approved\s+drugs)\b", low):
+    if re.search(r"\b(?:list|show|all|which)\b.*\b(?:ban(?:ned)?|prohibit(?:ed)?|section\s*26\s*a|26a)\b", low):
+        intent = "banned_list"
+    elif re.search(r"\b(?:list|show|all|which)\b.*\b(?:restrict(?:ed|ions?)|schedule\s*h1|adr\s+(?:safety|alert|notification)|safety\s+alerts?)\b", low):
+        intent = "restrictions_list"
+    elif re.search(r"\b(?:list|show|all|which)\b.*\b(?:phase\s*(?:4|iv|3|iii)|pms|post[\s\-]*market|approved\s+drugs)\b", low):
         intent = "approved_list"
+    elif re.search(r"\b(?:is|are|has|was)\b.+\b(?:ban(?:ned)?|prohibit(?:ed)?|restrict(?:ed)?)\b|\b(?:ban|restriction)\s+status\b", low):
+        intent = "prohibition_check"
     elif re.search(r"\b(?:is|are|has|was)\b.+\bapproved\b|approval\s+status", low):
         intent = "approval_check"
-    elif re.search(r"\bwhich\s+drugs?\b.+\bprohibit|\bprohibit(?:ed|ion)\b.+\bdrugs?\b|recommended\s+for\s+prohibition", low):
-        intent = "prohibition_list"
-        classification_filter = "Prohibition Recommended"
-    elif re.search(r"\bprohibit|\bban(?:ned)?\b", low):
+    elif re.search(r"\bprohibit|\bban(?:ned)?\b|\brestrict(?:ed|ions?)\b|\badr\s+(?:alert|safety)\b", low):
         intent = "prohibition_check"
     elif re.search(r"\brejected\b|\bnot\s+recommended\b", low):
         intent = "rejection_check"
@@ -150,24 +158,71 @@ def _interpret_question(question: str) -> dict[str, Any]:
 
 
 def assess_regulatory_status(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Classify overall regulatory status including Phase IV / PMS and Phase III Cleared evidence."""
+    """Classify overall regulatory status including verified Section 26A Bans, Restrictions,
+    ADR Safety Directives, Official Approvals, Phase IV / PMS, and Phase III Cleared evidence.
+    """
     if not records:
         return {
             "status_category": "Final status unknown",
-            "summary": "No matching records exist in the currently indexed database; regulatory approval status cannot be established.",
+            "summary": "No matching records exist in the currently indexed database; regulatory status cannot be established.",
             "is_final_verified": False,
         }
 
-    # 1. Independently verified final regulatory action
+    # Evaluate restriction / ban signals across all matching records
+    banned_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    restricted_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    adr_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for r in records:
-        if r.get("final_regulatory_action") and r.get("verification_status") == "Verified":
-            return {
-                "status_category": "Final approval independently verified",
-                "summary": f"Independently verified regulatory action recorded: {r['final_regulatory_action']}.",
-                "is_final_verified": True,
-            }
+        rsig = evaluate_decision_restriction_signal(r)
+        if rsig["category"] == "banned_sale":
+            banned_recs.append((r, rsig))
+        elif rsig["category"] in ("restricted_use", "schedule_control"):
+            restricted_recs.append((r, rsig))
+        elif rsig["category"] == "adr_safety":
+            adr_recs.append((r, rsig))
 
-    # 2. Check Phase IV / Post-Marketing Surveillance or Phase III Cleared / Marketing Recommended signals
+    active_restriction_notes: list[str] = []
+    if banned_recs:
+        br, bsig = banned_recs[0]
+        gaz = bsig.get("gazette_number") or "Sec. 26A"
+        active_restriction_notes.append(
+            f"Statutory Ban ({gaz}, {br.get('meeting_date') or 'N/A'}): {br.get('drug_name') or 'Product'}"
+        )
+    if restricted_recs:
+        rr, rsig = restricted_recs[0]
+        active_restriction_notes.append(
+            f"{rsig['restriction_basis']} ({rr.get('meeting_date') or 'N/A'})"
+        )
+    if adr_recs:
+        ar, asig = adr_recs[0]
+        active_restriction_notes.append(
+            f"{asig['restriction_basis']} ({ar.get('meeting_date') or 'N/A'})"
+        )
+
+    # 0. Official Verified Section 26A / 10A Ban for Sale takes top regulatory warning priority
+    if banned_recs:
+        top_b, top_bsig = banned_recs[0]
+        gaz = top_bsig.get("gazette_number") or "Section 26A Gazette"
+        # Check if there are also approvals (e.g., partial ban like Nimesulide >100 mg or veterinary ban)
+        approved_also = [r for r in records if evaluate_decision_approval_signal(r)["is_inferred_approved"]]
+        extra_note = (
+            f" Note: {len(approved_also)} approval record(s) also exist for other strengths/indications — verify exact ban scope."
+            if approved_also
+            else ""
+        )
+        return {
+            "status_category": top_bsig["restriction_basis"],
+            "summary": (
+                f"Official CDSCO / MoHFW prohibition recorded under {gaz} "
+                f"(date: {top_b.get('meeting_date') or 'N/A'}) covering {len(banned_recs)} matching prohibition entry/entries."
+                f"{extra_note}"
+            ),
+            "is_final_verified": True,
+            "is_banned_for_sale": top_bsig["is_banned_for_sale"],
+            "active_restrictions": active_restriction_notes,
+        }
+
+    # 1. Official CDSCO Approved New Drugs / Phase IV PMS / Phase III Cleared signals
     approved_evidences: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for r in records:
         sig = evaluate_decision_approval_signal(r)
@@ -177,16 +232,48 @@ def assess_regulatory_status(records: list[dict[str, Any]]) -> dict[str, Any]:
     if approved_evidences:
         top_rec, top_sig = approved_evidences[0]
         basis = top_sig["approval_basis"] or "Approved (Phase IV / PMS / Phase III Cleared)"
+        restr_suffix = (
+            f" Active CDSCO restrictions/alerts also apply: {'; '.join(active_restriction_notes)}."
+            if active_restriction_notes
+            else ""
+        )
         return {
-            "status_category": basis,
-            "summary": (
-                f"Treated as approved based on {len(approved_evidences)} CDSCO committee record(s) showing "
-                f"{basis} (latest: {top_rec.get('committee_name')} on {top_rec.get('meeting_date') or 'N/A'}). "
-                f"Evidence: {top_sig.get('evidence_excerpt') or ''}"
+            "status_category": (
+                f"{basis} · With Regulatory Restrictions" if active_restriction_notes else basis
             ),
-            "is_final_verified": False,
+            "summary": (
+                f"Treated as approved based on {len(approved_evidences)} CDSCO record(s) showing "
+                f"{basis} (latest: {top_rec.get('committee_name')} on {top_rec.get('meeting_date') or 'N/A'}). "
+                f"Evidence: {top_sig.get('evidence_excerpt') or ''}{restr_suffix}"
+            ),
+            "is_final_verified": bool(top_sig.get("is_official_approved")),
             "is_inferred_approved": True,
             "approval_evidence_count": len(approved_evidences),
+            "active_restrictions": active_restriction_notes,
+        }
+
+    # 2. Statutory Restrictions / Schedule Controls / ADR Safety Directives (when no approval/ban row matched)
+    if restricted_recs:
+        top_r, top_rsig = restricted_recs[0]
+        return {
+            "status_category": top_rsig["restriction_basis"],
+            "summary": (
+                f"Official CDSCO regulatory restriction recorded ({top_rsig['restriction_basis']}, "
+                f"date: {top_r.get('meeting_date') or 'N/A'}). {top_rsig.get('evidence_excerpt') or ''}"
+            ),
+            "is_final_verified": True,
+            "active_restrictions": active_restriction_notes,
+        }
+    if adr_recs:
+        top_a, top_asig = adr_recs[0]
+        return {
+            "status_category": top_asig["restriction_basis"],
+            "summary": (
+                f"Official CDSCO ADR safety label-update directive issued on {top_a.get('meeting_date') or 'N/A'}. "
+                f"{top_asig.get('evidence_excerpt') or ''}"
+            ),
+            "is_final_verified": True,
+            "active_restrictions": active_restriction_notes,
         }
 
     # 3. Otherwise examine newest committee recommendation classification
@@ -268,6 +355,88 @@ class RegulatoryChatbot:
         """Answer a regulatory question using deterministic retrieval + optional local LLM synthesis."""
         interp = _interpret_question(question)
         subject = interp["subject_query"]
+
+        # Special intent: list banned drugs / regulatory restrictions / ADR safety alerts
+        if interp["intent"] in ("banned_list", "restrictions_list"):
+            low_q = question.lower()
+            cat_flt = "banned_sale" if interp["intent"] == "banned_list" else "all"
+            if "schedule" in low_q:
+                cat_flt = "schedule_control"
+            elif "adr" in low_q or "safety" in low_q:
+                cat_flt = "adr_safety"
+            elif "restricted" in low_q and "ban" not in low_q:
+                cat_flt = "restricted_use"
+            dtype_flt = "all"
+            if re.search(r"\bsingle\s+salts?\b", low_q) and not re.search(r"\bfdcs?\b", low_q):
+                dtype_flt = "single_salt"
+            elif re.search(r"\bfdcs?\b|fixed\s+dose", low_q) and not re.search(r"\bsingle\s+salts?\b", low_q):
+                dtype_flt = "fdc"
+            residual = re.sub(
+                r"\b(?:list|show|all|which|banned|ban|prohibited|prohibition|restricted|restrictions?|for|sale|section|26a|26|a|drugs?|products?|fdcs?|fixed|dose|single|salts?|schedule|h1|adr|safety|alerts?|notifications?|cdsco|india|in|under|of|and|or)\b",
+                " ",
+                subject,
+                flags=re.I,
+            )
+            residual = " ".join(residual.split()).strip(" ?.,'\"-")
+            rdata = list_all_restrictions(
+                self.db,
+                category=cat_flt,
+                drug_type=dtype_flt,
+                query=residual,
+                limit=50,
+            )
+            records = rdata["results"]
+            status_info = {
+                "status_category": f"{rdata['total']} Banned / Restricted Records ({rdata['unique_drugs']} Drugs)",
+                "summary": (
+                    f"Found {rdata['total']} official CDSCO ban/restriction records across {rdata['unique_documents']} source documents "
+                    f"({rdata['banned_sale_count']} Banned for Sale under Sec. 26A, {rdata['restricted_use_count']} Restricted Use, "
+                    f"{rdata['schedule_control_count']} Schedule Controls, {rdata['adr_safety_count']} ADR Safety Alerts)."
+                ),
+                "is_final_verified": True,
+            }
+            citations = [
+                {
+                    "decision_id": r["id"],
+                    "stable_uid": r["stable_uid"],
+                    "meeting_date": r.get("meeting_date"),
+                    "committee": r.get("committee_name"),
+                    "subdivision": r.get("subdivision_name"),
+                    "agenda_number": r.get("application_number") or r.get("agenda_number"),
+                    "drug_name": r.get("drug_name"),
+                    "manufacturer": r.get("manufacturer_name"),
+                    "decision_classification": r["restriction_signal"]["restriction_basis"],
+                    "recommendation_summary": r["restriction_signal"]["evidence_excerpt"],
+                    "verified_regulatory_status": r.get("verified_regulatory_status"),
+                    "original_pdf_url": r.get("original_pdf_url"),
+                    "source_page_number": r.get("source_page_number"),
+                }
+                for r in records[:15]
+            ]
+            lines = [
+                f"**{status_info['summary']}**",
+                "",
+                "**Recent Banned / Restricted Drugs (newest first — open Bans & restrictions for the full searchable list & Excel export):**",
+            ]
+            for idx, r in enumerate(records[:15], start=1):
+                rsig = r["restriction_signal"]
+                gaz = rsig.get("gazette_number") or r.get("subdivision_name") or ""
+                lines.append(
+                    f"{idx}. **{r.get('drug_name') or 'Product'}** | {r.get('meeting_date') or '—'} | "
+                    f"{gaz + ' | ' if gaz else ''}**{rsig['restriction_basis']}**"
+                )
+            return {
+                "question": question,
+                "answer": "\n".join(lines),
+                "interpretation": interp,
+                "regulatory_status": status_info,
+                "citations": citations,
+                "records_found": rdata["total"],
+                "requires_confirmation": False,
+                "external_search": build_external_search_links(question),
+                "llm_used": False,
+                "ollama_status": self.get_status(),
+            }
 
         # Special intent: list all Phase IV / PMS / Phase III cleared approved drugs across all documents
         if interp["intent"] == "approved_list":

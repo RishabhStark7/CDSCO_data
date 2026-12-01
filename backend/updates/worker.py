@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import (
+    DEFAULT_CDSCO_ADR_URL,
     DEFAULT_CDSCO_APPROVED_DRUGS_URL,
+    DEFAULT_CDSCO_BANNED_DRUGS_URL,
     SAMPLE_PDFS_DIR,
     get_pdf_dir,
 )
@@ -22,7 +24,7 @@ from backend.database.repository import RegulatoryRepository
 from backend.sync.manager import SyncManager
 from scraper.discovery import CDSCODiscoveryClient
 from scraper.downloader import PDFDownloader, validate_official_cdsco_url
-from scraper.extraction import extract_decisions_from_pdf
+from scraper.extraction import build_adr_safety_decision, extract_decisions_from_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -164,14 +166,44 @@ class UpdateWorker:
                 """
             ).fetchone()
 
+            # Separate counters for CDSCO Banned Drugs & Regulatory Restrictions / ADR Alerts
+            rs_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN d.processing_status = 'extracted' THEN 1 ELSE 0 END) AS extracted,
+                       SUM(CASE WHEN d.processing_status = 'discovered' THEN 1 ELSE 0 END) AS pending,
+                       SUM(CASE WHEN d.processing_status = 'failed' THEN 1 ELSE 0 END) AS failed
+                FROM documents d
+                JOIN committees c ON c.id = d.committee_id
+                WHERE c.code IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')
+                """
+            ).fetchone()
+            rs_dec = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN dec.decision_classification = 'Banned / Prohibited (Sec. 26A)' THEN 1 ELSE 0 END) AS banned_sale,
+                       SUM(CASE WHEN dec.decision_classification = 'Restricted / Regulated' THEN 1 ELSE 0 END) AS restricted_use,
+                       SUM(CASE WHEN dec.decision_classification = 'Safety / ADR Label Update' THEN 1 ELSE 0 END) AS adr_safety
+                FROM decisions dec
+                JOIN committees c ON c.id = dec.committee_id
+                WHERE c.code IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')
+                """
+            ).fetchone()
+
         ad_total = int(ad_row["total"] or 0) if ad_row else 0
         ad_extracted = int(ad_row["extracted"] or 0) if ad_row else 0
         ad_pending = int(ad_row["pending"] or 0) if ad_row else 0
         ad_failed = int(ad_row["failed"] or 0) if ad_row else 0
         ad_pct = round((ad_extracted / ad_total) * 100.0, 1) if ad_total > 0 else 0.0
 
-        cm_total = max(0, int(total) - ad_total)
-        cm_extracted = max(0, int(extracted) - ad_extracted)
+        rs_total = int(rs_row["total"] or 0) if rs_row else 0
+        rs_extracted = int(rs_row["extracted"] or 0) if rs_row else 0
+        rs_pending = int(rs_row["pending"] or 0) if rs_row else 0
+        rs_failed = int(rs_row["failed"] or 0) if rs_row else 0
+        rs_pct = round((rs_extracted / rs_total) * 100.0, 1) if rs_total > 0 else 0.0
+
+        cm_total = max(0, int(total) - ad_total - rs_total)
+        cm_extracted = max(0, int(extracted) - ad_extracted - rs_extracted)
         cm_pct = round((cm_extracted / cm_total) * 100.0, 1) if cm_total > 0 else 0.0
 
         pct = round((extracted / total) * 100.0, 1) if total > 0 else 0.0
@@ -185,7 +217,7 @@ class UpdateWorker:
             "committee_minutes_archive": {
                 "total_discovered": cm_total,
                 "total_extracted": cm_extracted,
-                "remaining": max(0, int(discovered_pending) - ad_pending),
+                "remaining": max(0, int(discovered_pending) - ad_pending - rs_pending),
                 "progress_percent": cm_pct,
             },
             "approved_drugs_archive": {
@@ -198,6 +230,18 @@ class UpdateWorker:
                 "single_salts": int(ad_dec["single_salts"] or 0) if ad_dec else 0,
                 "fdcs": int(ad_dec["fdcs"] or 0) if ad_dec else 0,
                 "source_url": DEFAULT_CDSCO_APPROVED_DRUGS_URL,
+            },
+            "restrictions_archive": {
+                "total_discovered": rs_total,
+                "total_extracted": rs_extracted,
+                "remaining": rs_pending,
+                "total_failed": rs_failed,
+                "progress_percent": rs_pct,
+                "total_records": int(rs_dec["total"] or 0) if rs_dec else 0,
+                "banned_sale": int(rs_dec["banned_sale"] or 0) if rs_dec else 0,
+                "restricted_use": int(rs_dec["restricted_use"] or 0) if rs_dec else 0,
+                "adr_safety": int(rs_dec["adr_safety"] or 0) if rs_dec else 0,
+                "source_url": DEFAULT_CDSCO_BANNED_DRUGS_URL,
             },
         }
         self._set_state(**counts)
@@ -775,6 +819,23 @@ class UpdateWorker:
                     logger.warning("CDSCO scrape error: %s", exc)
                     errors.append(f"CDSCO scrape warning: {exc}")
 
+            # Step 3b: Also refresh official CDSCO Banned Drugs, Gazette Restrictions & ADR Safety Alerts
+            if (
+                run_scrape
+                and not self._stop_event.is_set()
+                and (
+                    not committee_codes
+                    or any(c.upper() in ("BANNED_DRUGS", "REGULATORY_RESTRICTIONS") for c in committee_codes)
+                )
+            ):
+                try:
+                    restr_res = self.sync_banned_and_restricted_drugs(request_delay=delay)
+                    if isinstance(scrape_result, dict):
+                        scrape_result["restrictions_sync"] = restr_res
+                except Exception as exc:
+                    logger.warning("CDSCO restrictions sync error: %s", exc)
+                    errors.append(f"Restrictions sync warning: {exc}")
+
             now_iso = datetime.now(timezone.utc).isoformat()
             counts = self._refresh_archive_counters()
             paused = bool(scrape_result and scrape_result.get("paused"))
@@ -960,3 +1021,187 @@ class UpdateWorker:
             "paused": batch_summary.get("paused", False),
             "inaccessible_urls": discovery.inaccessible_urls,
         }
+
+    def sync_banned_and_restricted_drugs(self, request_delay: float = 0.6) -> dict[str, Any]:
+        """Discover, download, and ingest official CDSCO Banned Drugs (Sec. 26A), Restricted FDCs,
+        Gazette Restriction Notifications, Restriction Circulars, and ADR Safety Directives.
+        """
+        self._set_state(
+            stage="restrictions_discovery",
+            message="Discovering official CDSCO Banned Drugs, Gazette Restrictions, and ADR Safety Alerts...",
+        )
+        client = CDSCODiscoveryClient(request_delay=request_delay)
+        discovered = client.discover_banned_and_restricted_documents()
+        all_docs = list(discovered["banned_documents"]) + list(discovered["restriction_documents"])
+        adr_entries = list(discovered["adr_entries"])
+
+        pending_ids: list[int] = []
+        skipped_existing = 0
+
+        with self.db.transaction() as conn:
+            self.repo.get_or_create_committee(
+                conn,
+                code="BANNED_DRUGS",
+                name="CDSCO Banned Drugs (Sec. 26A)",
+                url=DEFAULT_CDSCO_BANNED_DRUGS_URL,
+                discovered_dynamically=False,
+            )
+            self.repo.get_or_create_committee(
+                conn,
+                code="REGULATORY_RESTRICTIONS",
+                name="CDSCO Regulatory Restrictions & Safety Alerts",
+                url=DEFAULT_CDSCO_ADR_URL,
+                discovered_dynamically=False,
+            )
+
+            for doc in all_docs:
+                existing = conn.execute(
+                    "SELECT id, processing_status, publication_date FROM documents WHERE source_url = ?",
+                    (doc.source_url,),
+                ).fetchone()
+                pub_updated = bool(
+                    existing
+                    and doc.publication_date
+                    and existing["publication_date"]
+                    and doc.publication_date > existing["publication_date"]
+                )
+                if existing and existing["processing_status"] == "extracted" and not pub_updated:
+                    skipped_existing += 1
+                    continue
+
+                doc_dict = {
+                    "title": doc.title,
+                    "committee_code": doc.committee_code,
+                    "committee_name": doc.committee_name,
+                    "subdivision_name": doc.subdivision_name,
+                    "meeting_date": doc.meeting_date,
+                    "publication_date": doc.publication_date,
+                    "meeting_number": doc.meeting_number,
+                    "source_url": doc.source_url,
+                    "source_page_url": doc.source_page_url,
+                    "processing_status": "discovered",
+                }
+                doc_id, _, _ = self.repo.upsert_document(conn, doc_dict)
+                pending_ids.append(doc_id)
+
+            # Ingest structured ADR Safety Signal Directives directly from the official CDSCO ADR table
+            adr_added = 0
+            adr_updated = 0
+            if adr_entries:
+                latest_adr_date = max((e["release_date"] for e in adr_entries if e.get("release_date")), default=None)
+                adr_doc_meta = {
+                    "title": "CDSCO Adverse Drug Reaction (ADR) Safety Notifications Portal",
+                    "committee_code": "REGULATORY_RESTRICTIONS",
+                    "committee_name": "CDSCO Regulatory Restrictions & Safety Alerts",
+                    "subdivision_name": "ADR Safety Label Update",
+                    "meeting_date": latest_adr_date,
+                    "publication_date": latest_adr_date,
+                    "source_url": DEFAULT_CDSCO_ADR_URL,
+                    "source_page_url": DEFAULT_CDSCO_ADR_URL,
+                    "data_layer": "local_extracted",
+                    "verification_status": "Verified",
+                    "processing_status": "extracted",
+                    "extracted_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                adr_doc_id, adr_doc_uid, _ = self.repo.upsert_document(conn, adr_doc_meta)
+                for entry in adr_entries:
+                    dec = build_adr_safety_decision(entry)
+                    dec["data_layer"] = "local_extracted"
+                    _, _, is_new = self.repo.upsert_decision(conn, adr_doc_id, adr_doc_uid, dec)
+                    if is_new:
+                        adr_added += 1
+                    else:
+                        adr_updated += 1
+                self.repo.refresh_document_decision_count(conn, adr_doc_id)
+
+        self._refresh_archive_counters()
+
+        batch_summary = {
+            "documents_processed": 0,
+            "decisions_extracted": 0,
+            "failed_documents": 0,
+            "remaining_unextracted": 0,
+            "paused": False,
+        }
+        if pending_ids:
+            batch_summary = self.process_discovered_documents(
+                document_ids=pending_ids,
+                limit=0,
+                request_delay=request_delay,
+                phase_label="CDSCO Banned & Restricted Drugs Sync",
+            )
+
+        self._refresh_archive_counters()
+        return {
+            "pdf_documents_discovered": len(all_docs),
+            "skipped_already_extracted": skipped_existing,
+            "pdf_documents_processed": batch_summary["documents_processed"],
+            "pdf_decisions_extracted": batch_summary["decisions_extracted"],
+            "pdf_failed": batch_summary["failed_documents"],
+            "adr_entries_total": len(adr_entries),
+            "adr_added": adr_added,
+            "adr_updated": adr_updated,
+            "inaccessible_urls": discovered["inaccessible_urls"],
+        }
+
+    def start_restrictions_sync(self) -> bool:
+        """Start background sync of CDSCO Banned Drugs, Gazette Restrictions & ADR Safety Alerts."""
+        with self._lock:
+            if self._state["status"] == "running":
+                return False
+            self._state.update(
+                {
+                    "status": "running",
+                    "phase": "restrictions_sync",
+                    "stage": "restrictions_discovery",
+                    "message": "Syncing CDSCO Banned Drugs (Sec. 26A), Gazette Restrictions & ADR Safety Alerts...",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "completed_at": None,
+                    "errors": [],
+                }
+            )
+        self._stop_event.clear()
+
+        def _worker() -> None:
+            errors: list[str] = []
+            try:
+                if not check_internet_connectivity():
+                    self._set_state(
+                        status="offline",
+                        phase="offline",
+                        stage="offline",
+                        message="Offline mode active. Cannot reach cdsco.gov.in.",
+                        completed_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                    return
+                res = self.sync_banned_and_restricted_drugs()
+                now_iso = datetime.now(timezone.utc).isoformat()
+                counts = self._refresh_archive_counters()
+                rs = counts.get("restrictions_archive", {})
+                self._set_state(
+                    status="completed",
+                    stage="completed",
+                    message=(
+                        f"Bans & restrictions sync complete — {rs.get('total_records', 0)} records "
+                        f"({rs.get('banned_sale', 0)} banned for sale, {rs.get('restricted_use', 0)} restricted, "
+                        f"{rs.get('adr_safety', 0)} ADR safety alerts)."
+                    ),
+                    completed_at=now_iso,
+                    last_successful_update=now_iso,
+                    scrape_result=res,
+                    errors=errors,
+                )
+            except Exception as exc:
+                logger.exception("Restrictions sync failed")
+                errors.append(str(exc))
+                self._set_state(
+                    status="error",
+                    stage="error",
+                    message=f"Bans & restrictions sync failed: {exc}",
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                    errors=errors,
+                )
+
+        self._thread = threading.Thread(target=_worker, daemon=True, name="cdsco-restrictions-sync")
+        self._thread.start()
+        return True

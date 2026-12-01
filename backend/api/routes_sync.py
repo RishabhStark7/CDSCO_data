@@ -91,6 +91,20 @@ def pause_update(request: Request):
     }
 
 
+@router.post("/updates/sync-restrictions")
+def sync_restrictions(request: Request):
+    started = request.app.state.worker.start_restrictions_sync()
+    return {
+        "started": started,
+        "message": (
+            "Started background sync of CDSCO Banned Drugs (Sec. 26A), Gazette Restrictions & ADR Safety Alerts."
+            if started
+            else "Another sync or extraction job is already running."
+        ),
+        "status": request.app.state.worker.get_status(),
+    }
+
+
 @router.post("/sync/check")
 def sync_from_github(request: Request):
     mgr = SyncManager(request.app.state.db)

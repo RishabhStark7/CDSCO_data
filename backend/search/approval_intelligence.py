@@ -13,6 +13,9 @@ NEGATIVE_CLASSIFICATIONS = {
     "Not Recommended",
     "Clinical Trial Not Recommended",
     "Prohibition Recommended",
+    "Banned / Prohibited (Sec. 26A)",
+    "Restricted / Regulated",
+    "Safety / ADR Label Update",
     "Deferred",
     "Additional Data Requested",
     "Revised Protocol Requested",
@@ -93,9 +96,27 @@ def evaluate_decision_approval_signal(record: dict[str, Any]) -> dict[str, Any]:
     """
     comm_code = (record.get("committee_code") or "").upper()
     comm_name = (record.get("committee_name") or "").upper()
+    classification = record.get("decision_classification") or "Unclear"
     is_fdc = bool(record.get("is_fdc")) or (record.get("proposal_type") or "").upper() == "FDC" or (record.get("ingredient_count") or 0) >= 2
     drug_type = "fdc" if is_fdc else "single_salt"
     drug_type_label = "FDC" if is_fdc else "Single Salt"
+
+    # Never classify Banned Drugs, Regulatory Restrictions, or ADR Safety Alerts as approved
+    if comm_code in ("BANNED_DRUGS", "REGULATORY_RESTRICTIONS") or classification in (
+        "Banned / Prohibited (Sec. 26A)",
+        "Restricted / Regulated",
+        "Safety / ADR Label Update",
+        "Prohibition Recommended",
+    ):
+        return {
+            "is_inferred_approved": False,
+            "is_official_approved": False,
+            "drug_type": drug_type,
+            "drug_type_label": drug_type_label,
+            "approval_basis": None,
+            "signal_codes": [],
+            "evidence_excerpt": None,
+        }
 
     # 0. Official CDSCO Approved New Drugs portal list (Single Salts & FDCs)
     if comm_code == "APPROVED_DRUGS" or "APPROVED NEW DRUGS" in comm_name:
@@ -216,7 +237,8 @@ def list_all_approval_evidence(
 ) -> dict[str, Any]:
     """Scan all indexed decisions and return every record with Official CDSCO Approved New Drug, Phase IV/PMS, or Phase III Cleared evidence."""
     where = [
-        "d.decision_classification NOT IN ('Not Recommended', 'Clinical Trial Not Recommended', 'Prohibition Recommended', 'Deferred', 'Additional Data Requested', 'Revised Protocol Requested', 'Further Review Required', 'Referred to Another Committee')",
+        "UPPER(COALESCE(c.code,'')) NOT IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')",
+        "d.decision_classification NOT IN ('Not Recommended', 'Clinical Trial Not Recommended', 'Prohibition Recommended', 'Banned / Prohibited (Sec. 26A)', 'Restricted / Regulated', 'Safety / ADR Label Update', 'Deferred', 'Additional Data Requested', 'Revised Protocol Requested', 'Further Review Required', 'Referred to Another Committee')",
         """(
             UPPER(COALESCE(c.code,'')) = 'APPROVED_DRUGS'
             OR LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%phase iv%'

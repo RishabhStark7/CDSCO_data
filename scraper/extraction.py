@@ -826,6 +826,443 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
     return decisions
 
 
+_GAZETTE_NO_RE = re.compile(
+    r"\b(?:G\.?\s*S\.?\s*R\.?|S\.?\s*O\.?)\s*(?:NO\.?\s*)?\d{1,5}\s*\(\s*E\s*\)(?:\s*(?:to|&|and)\s*(?:(?:G\.?\s*S\.?\s*R\.?|S\.?\s*O\.?)\s*)?\d{1,5}\s*\(\s*E\s*\))?",
+    flags=re.I,
+)
+_FOOTNOTE_REF_RE = re.compile(r"\b(\d{1,2})\s*#")
+
+
+def _parse_banned_footnotes(full_text: str) -> dict[str, str]:
+    """Extract numbered legal status footnotes (1#, 2#, 3#...) from CDSCO Updated Banned Drugs List."""
+    footnotes: dict[str, str] = {}
+    matches = list(re.finditer(r"(?:^|\n)\s*(\d{1,2})#\s+", full_text))
+    for i, m in enumerate(matches):
+        key = f"{m.group(1)}#"
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(full_text)
+        body = collapse_whitespace(full_text[start:end])
+        if body:
+            footnotes[key] = body[:1200]
+    return footnotes
+
+
+def _parse_banned_drug_entry(drug_text: str) -> dict[str, Any]:
+    """Extract normalized Single Salt / FDC metadata from a Section 26A banned/restricted drug description."""
+    cleaned = collapse_whitespace(drug_text).rstrip(".,; ")
+    cleaned_no_fn = _FOOTNOTE_REF_RE.sub("", cleaned).strip(" .,;")
+
+    parsed = _parse_approved_salt_and_fdc(cleaned_no_fn, "")
+    if re.search(r"\bfixed\s+dose\s+combinations?\b|\bfdc\b", cleaned_no_fn, flags=re.I):
+        parsed["is_fdc"] = True
+        if not parsed.get("fdc_composition"):
+            parsed["fdc_composition"] = cleaned_no_fn[:240]
+
+    if not parsed.get("ingredients"):
+        subs = extract_substances_from_narrative(cleaned_no_fn)
+        if subs:
+            parsed["ingredients"] = subs
+            parsed["active_ingredients_text"] = " + ".join(s["canonical"] for s in subs)
+            if len(subs) >= 2:
+                parsed["is_fdc"] = True
+
+    parsed["drug_name"] = cleaned_no_fn[:220] or cleaned[:220]
+    return parsed
+
+
+def _extract_banned_restricted_list_decisions(parsed: ParsedPDF, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract every drug/FDC row from official CDSCO tabular Banned / Restricted Drug List PDFs."""
+    title_low = (meta.get("title") or "").lower()
+    is_restricted_list = "restricted" in title_low and "prohibited" not in title_low and "banned" not in title_low
+    footnotes = _parse_banned_footnotes(parsed.full_text)
+
+    raw_rows: list[dict[str, Any]] = []
+    active: dict[str, Any] | None = None
+
+    for page in parsed.pages:
+        if not page.tables:
+            continue
+        for table in page.tables:
+            if not table:
+                continue
+            col_sno, col_drug, col_notif = 0, 1, 2
+            start_idx = 0
+            first_row = [collapse_whitespace(c or "") for c in table[0]]
+            hdr_joined = " ".join(first_row).lower()
+            if any(k in hdr_joined for k in ("sr. no", "s. no", "drugs name", "drug name", "notification")):
+                start_idx = 1
+                for idx, h in enumerate(first_row):
+                    hl = h.lower()
+                    if any(k in hl for k in ("sr", "s.no", "s. no", "sl")):
+                        col_sno = idx
+                    elif any(k in hl for k in ("drug", "name", "fdc", "formulation")):
+                        col_drug = idx
+                    elif any(k in hl for k in ("notif", "g.s.r", "s.o.", "date", "gazette")):
+                        col_notif = idx
+
+            for row in table[start_idx:]:
+                cells = [collapse_whitespace(c or "") for c in row]
+                if not any(cells):
+                    continue
+                joined_low = " ".join(cells).lower()
+                if any(
+                    joined_low.startswith(p)
+                    for p in ("sr. no", "s. no", "no. & date", "notification no", "list of drugs prohibited")
+                ):
+                    continue
+
+                sno = cells[col_sno] if col_sno < len(cells) else ""
+                drug_txt = cells[col_drug] if col_drug < len(cells) else ""
+                notif_txt = cells[col_notif] if col_notif < len(cells) else ""
+                if len(cells) > col_notif + 1:
+                    extra = " ".join(c for c in cells[col_notif + 1 :] if c)
+                    if extra:
+                        notif_txt = f"{notif_txt} {extra}".strip()
+
+                is_new_row = bool(re.match(r"^\d{1,4}\.?$", sno))
+                if not is_new_row and active is not None:
+                    if drug_txt:
+                        if active["drug_txt"].endswith("-"):
+                            active["drug_txt"] = f"{active['drug_txt'][:-1]}{drug_txt}"
+                        else:
+                            active["drug_txt"] = f"{active['drug_txt']} {drug_txt}".strip()
+                    if notif_txt:
+                        active["notif_txt"] = f"{active['notif_txt']} {notif_txt}".strip()
+                    continue
+
+                if not drug_txt and not notif_txt:
+                    continue
+
+                active = {
+                    "sno": sno.rstrip(".") or str(len(raw_rows) + 1),
+                    "drug_txt": drug_txt,
+                    "notif_txt": notif_txt,
+                    "page": page.page_number,
+                }
+                raw_rows.append(active)
+
+    decisions: list[dict[str, Any]] = []
+    fallback_date = meta.get("meeting_date") or meta.get("publication_date")
+
+    for idx, item in enumerate(raw_rows, start=1):
+        drug_raw = collapse_whitespace(item["drug_txt"])
+        notif_raw = collapse_whitespace(item["notif_txt"])
+        if not drug_raw or len(drug_raw) < 3:
+            continue
+
+        notif_clean = re.sub(r"Dated\s*(\d)", r"Dated \1", notif_raw, flags=re.I)
+        notif_clean = re.sub(r"(\d)\s+(\d\.\d{2}\.\d{4})", r"\1\2", notif_clean)
+
+        gaz_m = _GAZETTE_NO_RE.search(notif_clean)
+        gazette_no = collapse_whitespace(gaz_m.group(0)) if gaz_m else None
+        gazette_date = parse_date_to_iso(notif_clean) or fallback_date
+
+        fn_refs = list(dict.fromkeys(_FOOTNOTE_REF_RE.findall(f"{drug_raw} {notif_clean}")))
+        fn_notes = [f"[{r}#] {footnotes[f'{r}#']}" for r in fn_refs if f"{r}#" in footnotes]
+        conditions_text = " ".join(fn_notes) if fn_notes else None
+        is_revoked_with_cond = bool(
+            conditions_text and re.search(r"prohibition\s+was\s+revoked|revoked\s+with", conditions_text, flags=re.I)
+        )
+        is_stayed = bool(conditions_text and re.search(r"\bstayed\b", conditions_text, flags=re.I))
+
+        parsed_drug = _parse_banned_drug_entry(drug_raw)
+        drug_kind = "FDC" if parsed_drug["is_fdc"] else "Single Salt"
+
+        if is_restricted_list or is_revoked_with_cond:
+            classification = "Restricted / Regulated"
+            comm_code = "REGULATORY_RESTRICTIONS"
+            comm_name = "CDSCO Regulatory Restrictions & Safety Alerts"
+            subdiv = "Restricted FDC List" if is_restricted_list else "Statutory Restriction (Revoked with Conditions)"
+            action_label = f"Restricted by CDSCO Gazette Notification ({gazette_no or 'Sec. 26A'})"
+            rec_text = (
+                f"Restricted for manufacture, sale, or distribution under Section 26A of the Drugs & Cosmetics Act, 1940 "
+                f"({drug_kind}). Gazette Notification: {notif_clean or meta.get('title')}."
+            )
+        else:
+            classification = "Banned / Prohibited (Sec. 26A)"
+            comm_code = "BANNED_DRUGS"
+            comm_name = "CDSCO Banned Drugs (Sec. 26A)"
+            subdiv = f"Banned {drug_kind} (Sec. 26A)"
+            action_label = f"Banned for Manufacture & Sale — Sec. 26A ({gazette_no or 'Gazette Notification'})"
+            if is_stayed:
+                action_label += " [Subject to Court Stay]"
+            rec_text = (
+                f"Prohibited for manufacture, sale, and distribution for human use under Section 26A of the Drugs & Cosmetics Act, 1940 "
+                f"({drug_kind}). Gazette Notification: {notif_clean or meta.get('title')}."
+            )
+
+        if conditions_text:
+            rec_text += f" Legal Status Note: {conditions_text}"
+
+        dec: dict[str, Any] = {
+            "committee_code": comm_code,
+            "committee_name": comm_name,
+            "subdivision_name": subdiv,
+            "meeting_date": gazette_date,
+            "publication_date": meta.get("publication_date"),
+            "meeting_number": gazette_no,
+            "meeting_title": meta.get("title"),
+            "agenda_number": item["sno"] or str(idx),
+            "cdsco_division": "MoHFW / CDSCO Gazette (Sec. 26A)",
+            "application_number": gazette_no,
+            "drug_name": parsed_drug["drug_name"],
+            "ingredients": parsed_drug["ingredients"],
+            "active_ingredients_text": parsed_drug["active_ingredients_text"],
+            "fdc_composition": parsed_drug["fdc_composition"],
+            "is_fdc": parsed_drug["is_fdc"],
+            "brand_name": None,
+            "manufacturer_name": None,
+            "manufacturer_canonical": None,
+            "manufacturer_location": None,
+            "strength": parsed_drug["strength"],
+            "dosage_form": parsed_drug["dosage_form"],
+            "route": None,
+            "proposal_type": "Restricted FDC" if is_restricted_list else f"Banned {drug_kind}",
+            "proposal_description": drug_raw,
+            "recommendation_summary": rec_text[:340],
+            "exact_recommendation": rec_text,
+            "decision_classification": classification,
+            "conditions": conditions_text,
+            "final_regulatory_action": action_label,
+            "verified_regulatory_status": "Official CDSCO / MoHFW Gazette Notification",
+            "verification_status": "Verified",
+            "supporting_evidence": meta.get("title"),
+            "historical_references": [],
+            "original_pdf_url": meta.get("source_url"),
+            "source_page_number": item["page"],
+            "source_raw_text": f"{item['sno']} | {drug_raw} | {notif_clean}",
+            "extraction_confidence": "High",
+            "confidence_score": 0.96,
+            "confidence_flags": [],
+        }
+        decisions.append(dec)
+
+    return decisions
+
+
+def _extract_english_gazette_text(full_text: str) -> str:
+    """Extract clean English legal text from bilingual Hindi/English Gazette of India PDFs."""
+    if not full_text:
+        return ""
+    lines = full_text.splitlines()
+    eng_lines: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        dev_chars = sum(1 for ch in s if "\u0900" <= ch <= "\u097f")
+        if dev_chars > len(s) * 0.25:
+            continue
+        if re.match(
+            r"^(?:REGD\.?\s*No\.|xxxGID|EXTRAORDINARY|PART\s+II|PUBLISHED\s+BY\s+AUTHORITY|\d+\s+THE\s+GAZETTE\s+OF\s+INDIA)",
+            s,
+            flags=re.I,
+        ):
+            continue
+        eng_lines.append(s)
+    text = collapse_whitespace(" ".join(eng_lines))
+    m = re.search(r"(?:MINISTRY\s+OF\s+HEALTH|NOTIFICATION\b|(?:S\.O\.|G\.S\.R\.)\s*\d+)", text, flags=re.I)
+    if m and m.start() < len(text) - 80:
+        text = text[m.start() :]
+    return text[:6000]
+
+
+def _extract_gazette_restriction_decision(parsed: ParsedPDF, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract a structured statutory Ban / Restriction / Schedule Control record from a CDSCO Gazette or Circular PDF."""
+    title = collapse_whitespace(meta.get("title") or parsed.file_path.stem)
+    eng_text = _extract_english_gazette_text(parsed.full_text)
+    combined = f"{title} {eng_text}".strip()
+
+    gaz_m = _GAZETTE_NO_RE.search(title) or _GAZETTE_NO_RE.search(eng_text)
+    gazette_no = collapse_whitespace(gaz_m.group(0)) if gaz_m else None
+    meet_date = (
+        meta.get("meeting_date")
+        or parse_date_to_iso(title)
+        or parse_date_to_iso(eng_text[:500])
+        or meta.get("publication_date")
+    )
+
+    clean_title = re.sub(r"^(?:\d{4}[.\-]\d{2}[.\-]\d{2}|\d{2}[.\-]\d{2}[.\-]\d{4})[_\s]*", "", title)
+    clean_title = re.sub(r"^(?:DR[_\s]+|Final[_\s]+|Draft[_\s]+)*", "", clean_title, flags=re.I)
+    clean_title = re.sub(
+        r"^(?:G\.?S\.?R\.?|S\.?O\.?)\s*\d+\s*\(\s*E\s*\)(?:\s*(?:dt\.?|dated)\s*[\d.\-]+)?[_\s]*",
+        "",
+        clean_title,
+        flags=re.I,
+    )
+    clean_title = clean_title.replace("_", " ").strip(" -:")
+
+    substances = extract_substances_from_narrative(clean_title)
+    if not substances and eng_text:
+        substances = extract_substances_from_narrative(eng_text[:2500])
+
+    if not substances:
+        known_gazette_drugs = re.findall(
+            r"\b(Pregabalin|Nimesulide|Chlorpheniramine(?:\s+Maleate)?|Phenylephrine(?:\s+HCl|\s+Hydrochloride)?|"
+            r"Chloramphenicol|Nitrofurans?|Ketoprofen|Aceclofenac|Colistin|Oxytocin|Buclizine|"
+            r"Oseltamivir|Zanamivir|Tapentadol|Tramadol|Hydroxychloroquine|Hydroquinone|"
+            r"Tamsulosin|Deflazacort|Chenodeoxycholic\s+acid|Ursodeoxycholic\s+acid|"
+            r"Olmesartan(?:\s+Medoxomil)?|Amlodipine|Hydrochlorothiazide|Ranitidine|"
+            r"Meropenem|Meropenam|EDTA|Sodium\s+Hyaluronate|Defibrotide|Carboxypenicillins?|"
+            r"Naproxen|Esomeprazole|Pantoprazole|Levonorgestrel)\b",
+            combined,
+            flags=re.I,
+        )
+        seen_d: set[str] = set()
+        for nm in known_gazette_drugs:
+            key = nm.strip().lower()
+            if key == "meropenam":
+                nm = "Meropenem"
+                key = "meropenem"
+            if key not in seen_d:
+                seen_d.add(key)
+                substances.append(
+                    {"raw": nm, "canonical": nm.strip().title(), "is_salt_form": False, "base_name": nm.strip().title()}
+                )
+
+    is_fdc = bool(
+        re.search(r"\bfdc\b|\bfixed\s+dose\s+combination\b|\+", clean_title, flags=re.I)
+        or (len(substances) >= 2 and "+" in clean_title)
+    )
+    active_text = " + ".join(s["canonical"] for s in substances) if substances else None
+    drug_name = clean_title[:200] or (active_text or title[:200])
+
+    comm_code = meta.get("committee_code") or "REGULATORY_RESTRICTIONS"
+    low = title.lower()
+    is_schedule = bool(re.search(r"schedule\s*(?:h1|h\b|g\b|k\b)", low))
+    is_ban = comm_code == "BANNED_DRUGS" or (
+        bool(re.search(r"\b(?:prohibit(?:ion|s)?|ban(?:ning|ned)?)\b", low))
+        and not bool(re.search(r"\brestrict(?:ion|ed)\b|\brevoke\b|schedule\s*(?:h1|h\b|g\b|k\b)", low))
+    )
+
+    if is_ban:
+        classification = "Banned / Prohibited (Sec. 26A)"
+        comm_code = "BANNED_DRUGS"
+        comm_name = "CDSCO Banned Drugs (Sec. 26A)"
+        subdiv = meta.get("subdivision_name") or "Gazette Prohibition Notice"
+        action_label = f"Prohibited by Gazette Notification ({gazette_no or 'Sec. 26A / 10A'})"
+    else:
+        classification = "Restricted / Regulated"
+        comm_code = "REGULATORY_RESTRICTIONS"
+        comm_name = "CDSCO Regulatory Restrictions & Safety Alerts"
+        subdiv = "Schedule Control" if is_schedule else (meta.get("subdivision_name") or "Statutory Restriction")
+        action_label = f"Regulatory Restriction ({gazette_no or subdiv})"
+
+    rec_body = (
+        eng_text
+        if len(eng_text) >= 60
+        else (
+            f"Official CDSCO {subdiv}: {clean_title}. "
+            f"{'Gazette Notification: ' + gazette_no + '. ' if gazette_no else ''}"
+            f"(Full notification available via original CDSCO PDF link.)"
+        )
+    )
+
+    return [
+        {
+            "committee_code": comm_code,
+            "committee_name": comm_name,
+            "subdivision_name": subdiv,
+            "meeting_date": meet_date,
+            "publication_date": meta.get("publication_date"),
+            "meeting_number": gazette_no,
+            "meeting_title": title,
+            "agenda_number": gazette_no or "1",
+            "cdsco_division": "MoHFW / CDSCO Gazette & Circulars",
+            "application_number": gazette_no,
+            "drug_name": drug_name,
+            "ingredients": substances,
+            "active_ingredients_text": active_text,
+            "fdc_composition": active_text if is_fdc else None,
+            "is_fdc": is_fdc,
+            "brand_name": None,
+            "manufacturer_name": None,
+            "manufacturer_canonical": None,
+            "manufacturer_location": None,
+            "strength": None,
+            "dosage_form": None,
+            "route": None,
+            "proposal_type": subdiv,
+            "proposal_description": clean_title,
+            "recommendation_summary": rec_body[:360],
+            "exact_recommendation": rec_body,
+            "decision_classification": classification,
+            "conditions": f"Statutory instrument: {gazette_no}" if gazette_no else None,
+            "final_regulatory_action": action_label,
+            "verified_regulatory_status": "Official CDSCO / MoHFW Regulatory Order",
+            "verification_status": "Verified",
+            "supporting_evidence": title,
+            "historical_references": [],
+            "original_pdf_url": meta.get("source_url"),
+            "source_page_number": 1,
+            "source_raw_text": f"{title}\n{rec_body[:2000]}",
+            "extraction_confidence": "High" if len(eng_text) >= 60 else "Medium",
+            "confidence_score": 0.94 if len(eng_text) >= 60 else 0.85,
+            "confidence_flags": [],
+        }
+    ]
+
+
+def build_adr_safety_decision(adr_entry: dict[str, Any]) -> dict[str, Any]:
+    """Convert an official CDSCO ADR Safety Notification portal row into a structured verified decision."""
+    drug_raw = collapse_whitespace(adr_entry.get("drug_name") or "")
+    adr_text = collapse_whitespace(adr_entry.get("adr_detected") or "")
+    rel_date = adr_entry.get("release_date")
+    parsed_drug = _parse_approved_salt_and_fdc(drug_raw, "")
+    if not parsed_drug.get("ingredients") and drug_raw:
+        parsed_drug["ingredients"] = [
+            {"raw": drug_raw, "canonical": drug_raw, "is_salt_form": False, "base_name": drug_raw}
+        ]
+        parsed_drug["active_ingredients_text"] = drug_raw
+
+    rec_text = (
+        f"CDSCO Pharmacovigilance / ADR Safety Signal Directive for {drug_raw}: "
+        f"Adverse Drug Reaction detected — {adr_text}. "
+        f"Marketing Authorization Holders directed to update Prescribing Information / Package Insert accordingly."
+    )
+    return {
+        "committee_code": "REGULATORY_RESTRICTIONS",
+        "committee_name": "CDSCO Regulatory Restrictions & Safety Alerts",
+        "subdivision_name": "ADR Safety Label Update",
+        "meeting_date": rel_date,
+        "publication_date": rel_date,
+        "meeting_number": None,
+        "meeting_title": f"CDSCO ADR Safety Notification — {drug_raw}",
+        "agenda_number": str(adr_entry.get("sno") or "1"),
+        "cdsco_division": "Post-Marketing Surveillance / PvPI",
+        "application_number": None,
+        "drug_name": drug_raw,
+        "ingredients": parsed_drug["ingredients"],
+        "active_ingredients_text": parsed_drug["active_ingredients_text"],
+        "fdc_composition": parsed_drug["fdc_composition"],
+        "is_fdc": parsed_drug["is_fdc"],
+        "brand_name": None,
+        "manufacturer_name": None,
+        "manufacturer_canonical": None,
+        "manufacturer_location": None,
+        "strength": parsed_drug["strength"],
+        "dosage_form": parsed_drug["dosage_form"],
+        "route": None,
+        "proposal_type": "ADR Safety Alert",
+        "proposal_description": f"{drug_raw} — {adr_text}",
+        "recommendation_summary": f"ADR detected: {adr_text}. Prescribing information / label safety update directive issued by CDSCO.",
+        "exact_recommendation": rec_text,
+        "decision_classification": "Safety / ADR Label Update",
+        "conditions": f"Detected ADR: {adr_text}",
+        "final_regulatory_action": f"CDSCO ADR Safety Alert ({adr_text})",
+        "verified_regulatory_status": "Official CDSCO ADR Safety Notification",
+        "verification_status": "Verified",
+        "supporting_evidence": f"CDSCO Adverse Drug Reaction Notification ({adr_entry.get('release_date_raw') or rel_date or 'Official Portal'})",
+        "historical_references": [],
+        "original_pdf_url": adr_entry.get("source_url"),
+        "source_page_number": 1,
+        "source_raw_text": f"{adr_entry.get('sno')} | {drug_raw} | {adr_text} | {adr_entry.get('release_date_raw')}",
+        "extraction_confidence": "High",
+        "confidence_score": 0.96,
+        "confidence_flags": [],
+    }
+
+
 def extract_decisions_from_pdf(
     pdf_path: Path | str,
     hints: dict[str, Any] | None = None,
@@ -838,12 +1275,31 @@ def extract_decisions_from_pdf(
     # Strategy selection:
     # 0. Official CDSCO Approved New Drugs yearly lists (Single Salts & FDCs)
     decisions: list[dict[str, Any]] = []
+    title_and_file = f"{meta.get('title') or ''} {parsed.file_path.name}"
     if meta["committee_code"] == "APPROVED_DRUGS" or re.search(
         r"list\s+of\s+(?:new\s+)?drugs?\s+approved|additional\s+approval\s+status\s+of\s+drugs",
-        f"{meta.get('title') or ''} {parsed.file_path.name}",
+        title_and_file,
         flags=re.I,
     ):
         decisions = _extract_approved_new_drugs_decisions(parsed, meta)
+
+    # 0b. Official CDSCO Banned / Prohibited Drugs & Restricted FDC Lists + Gazette Restrictions
+    if not decisions and (
+        meta["committee_code"] in ("BANNED_DRUGS", "REGULATORY_RESTRICTIONS")
+        or re.search(
+            r"list\s+of\s+(?:drugs\s+prohibited|prohibited\s+fdc|restricted\s+fdc|\d+\s+fdcs?\s+banned)",
+            title_and_file,
+            flags=re.I,
+        )
+    ):
+        if re.search(
+            r"list\s+of\s+(?:drugs\s+prohibited|prohibited\s+fdc|restricted\s+fdc|\d+\s+fdcs?\s+banned|\d+\s+restricted)|updated\s+banned\s+drugs",
+            title_and_file,
+            flags=re.I,
+        ):
+            decisions = _extract_banned_restricted_list_decisions(parsed, meta)
+        if not decisions:
+            decisions = _extract_gazette_restriction_decision(parsed, meta)
 
     # 1. DTAB/DCC agenda-wise minutes if AGENDA NO. markers present
     if not decisions and (

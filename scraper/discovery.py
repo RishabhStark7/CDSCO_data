@@ -13,7 +13,15 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from backend.config import DEFAULT_CDSCO_BASE_URL, DEFAULT_CDSCO_COMMITTEES_URL
+from backend.config import (
+    DEFAULT_CDSCO_ADR_URL,
+    DEFAULT_CDSCO_BANNED_DRUGS_URL,
+    DEFAULT_CDSCO_BASE_URL,
+    DEFAULT_CDSCO_CIRCULARS_URL,
+    DEFAULT_CDSCO_COMMITTEES_URL,
+    DEFAULT_CDSCO_GAZETTE_URL,
+    DEFAULT_CDSCO_PUBLIC_NOTICES_URL,
+)
 from scraper.normalization import collapse_whitespace, parse_date_to_iso
 
 logger = logging.getLogger(__name__)
@@ -219,7 +227,12 @@ class CDSCODiscoveryClient:
                 dl_url = None
                 for a in tr.find_all("a", href=True):
                     href = a["href"].strip()
-                    if "common_download.jsp" in href or ".pdf" in href.lower() or "download" in href.lower():
+                    if (
+                        "common_download.jsp" in href
+                        or "download_file_division.jsp" in href
+                        or ".pdf" in href.lower()
+                        or "download" in href.lower()
+                    ):
                         dl_url = urljoin(page_url, href)
                         break
                 if not dl_url or dl_url in seen_urls:
@@ -350,3 +363,287 @@ class CDSCODiscoveryClient:
                 result.coverage_by_committee_year[comm.code] = comm_year_counts
 
         return result
+
+    def discover_banned_and_restricted_documents(self) -> dict[str, Any]:
+        """Discover official CDSCO Banned Drugs (Sec. 26A), Restricted FDCs, Gazette Restrictions,
+        drug-specific restriction Circulars/Notices, and structured ADR Safety Directives.
+        """
+        banned_docs: list[DiscoveredDocument] = []
+        restriction_docs: list[DiscoveredDocument] = []
+        adr_entries: list[dict[str, Any]] = []
+        inaccessible: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+
+        def _extract_table_rows(html: str, page_url: str) -> list[tuple[list[str], str | None]]:
+            soup = BeautifulSoup(html, "lxml")
+            out: list[tuple[list[str], str | None]] = []
+            for table in soup.find_all("table"):
+                for tr in table.find_all("tr")[1:]:
+                    cells = [collapse_whitespace(td.get_text(" ")) for td in tr.find_all(["td", "th"])]
+                    dl_url = None
+                    for a in tr.find_all("a", href=True):
+                        href = a["href"].strip()
+                        if "download_file_division.jsp" in href or "common_download.jsp" in href or ".pdf" in href.lower():
+                            dl_url = urljoin(page_url, href)
+                            break
+                    if cells:
+                        out.append((cells, dl_url))
+            return out
+
+        def _make_doc(
+            *,
+            title: str,
+            committee_code: str,
+            committee_name: str,
+            subdivision_name: str,
+            date_raw: str,
+            dl_url: str,
+            page_url: str,
+            size_text: str | None = None,
+        ) -> DiscoveredDocument:
+            pub_date = parse_date_to_iso(date_raw)
+            meet_date = parse_date_to_iso(title) or pub_date
+            year = int(meet_date[:4]) if meet_date and len(meet_date) >= 4 else None
+            return DiscoveredDocument(
+                title=title,
+                committee_code=committee_code,
+                committee_name=committee_name,
+                subdivision_name=subdivision_name,
+                meeting_date=meet_date,
+                publication_date=pub_date,
+                meeting_number=None,
+                source_url=dl_url,
+                source_page_url=page_url,
+                pdf_size_text=size_text,
+                year=year,
+            )
+
+        def _get_with_retry(client: httpx.Client, url: str) -> httpx.Response:
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    return client.get(url)
+                except Exception as exc:
+                    last_exc = exc
+                    time.sleep(0.8 * (attempt + 1))
+            raise last_exc  # type: ignore[misc]
+
+        with self._client() as client:
+            # 1. Official CDSCO FDC & Master Banned/Restricted Lists (/en/Drugs/FDC/)
+            try:
+                resp = _get_with_retry(client, DEFAULT_CDSCO_BANNED_DRUGS_URL)
+                if resp.status_code < 400:
+                    for cells, dl_url in _extract_table_rows(resp.text, DEFAULT_CDSCO_BANNED_DRUGS_URL):
+                        if not dl_url or dl_url in seen_urls or len(cells) < 2:
+                            continue
+                        title = cells[1]
+                        low = title.lower()
+                        date_raw = cells[2] if len(cells) > 2 else ""
+                        size_txt = cells[4] if len(cells) > 4 else None
+
+                        # Master Section 26A prohibited list + tabular FDC ban lists (2023, 2024, 2026)
+                        is_tabular_ban = (
+                            "list of drugs prohibited" in low
+                            or ("list of" in low and ("prohibited" in low or "banned" in low) and "fdc" in low)
+                        )
+                        is_restricted_fdc = "restricted fdc" in low
+                        is_unapproved_fdc_order = (
+                            "unapproved" in low and ("meropenam" in low or "edta" in low or "marketing of unapproved fdc" in low)
+                        )
+
+                        if is_tabular_ban:
+                            seen_urls.add(dl_url)
+                            banned_docs.append(
+                                _make_doc(
+                                    title=title,
+                                    committee_code="BANNED_DRUGS",
+                                    committee_name="CDSCO Banned Drugs (Sec. 26A)",
+                                    subdivision_name="Prohibited Drugs & FDCs List",
+                                    date_raw=date_raw,
+                                    dl_url=dl_url,
+                                    page_url=DEFAULT_CDSCO_BANNED_DRUGS_URL,
+                                    size_text=size_txt,
+                                )
+                            )
+                        elif is_restricted_fdc or is_unapproved_fdc_order:
+                            seen_urls.add(dl_url)
+                            restriction_docs.append(
+                                _make_doc(
+                                    title=title,
+                                    committee_code="REGULATORY_RESTRICTIONS",
+                                    committee_name="CDSCO Regulatory Restrictions & Safety Alerts",
+                                    subdivision_name="Restricted FDC List" if is_restricted_fdc else "Unapproved Drug Enforcement",
+                                    date_raw=date_raw,
+                                    dl_url=dl_url,
+                                    page_url=DEFAULT_CDSCO_BANNED_DRUGS_URL,
+                                    size_text=size_txt,
+                                )
+                            )
+                else:
+                    inaccessible.append({"url": DEFAULT_CDSCO_BANNED_DRUGS_URL, "error": f"HTTP {resp.status_code}"})
+            except Exception as exc:
+                logger.warning("Failed discovering CDSCO FDC banned lists: %s", exc)
+                inaccessible.append({"url": DEFAULT_CDSCO_BANNED_DRUGS_URL, "error": str(exc)})
+
+            time.sleep(self.request_delay)
+
+            # 2. Official Gazette Notifications (/en/Notifications/Gazette-Notifications/)
+            # Strictly capture statutory drug prohibitions, sale/pediatric/dosage/veterinary restrictions,
+            # and Schedule H1 / H / G / K drug controls (skip bulk FDC Gazette PDFs already in tabular lists
+            # and skip unrelated admin/analyst/bank notifications).
+            bulk_fdc_dup_re = re.compile(
+                r"prohibition\s+of\s+(?:16|156|14)\s+fdc|banning\s+of\s+14\s+fdc|"
+                r"s\.o\.\s*4379\(e\)|s\.o\.\s*180\(e\)|s\.o\.\s*3284\(e\)|s\.o\.\s*3266\(e\)|"
+                r"g\.s\.r\.?\s*82\(e\)|prohibition\s+of\s+certain\s+fdcs\s+appeared|"
+                r"different\s+banks|government\s+analysts?|rule\s*43a|mdr\s*2017|"
+                r"test\s+for\s+pyrogen|shelf\s+life|anganwadi|100\s*ml.*export|periodic\s+safety|"
+                r"draft[_\s]+|animal\s+testing\s+ban|rapid\s+diagnostic\s+tests",
+                flags=re.I,
+            )
+            ban_gazette_re = re.compile(
+                r"\b(?:prohibit(?:ion|ing)?|ban(?:ning|ned)?)\b.*\b(?:drug|fdc|nimesulide|chlorpheniramine|phenylephrine|"
+                r"chloramphenicol|nitrofuran|ketoprofen|aceclofenac|colistin|oxytocin|chenodeoxycholic|ursodeoxycholic|"
+                r"antimicrobial|formulation|animal\s+use|section\s*26\s*a|sec\.?\s*26\s*a|section\s*10\s*a)\b|"
+                r"\bnimesulide\s+above\s+100\s*mg\b",
+                flags=re.I,
+            )
+            restriction_gazette_re = re.compile(
+                r"restriction\s+of|restrict(?:ed|ing)\s+(?:sale|use|the\s+fixed)|"
+                r"schedule\s*h1|schedule\s*g\b|schedule\s*h\b.*hydroquinone|"
+                r"removal\s+of\s+syrup\s+exemption|no\s+advertisements\s+of\s+drugs|"
+                r"revoke\s+of\s+fdc\s+banned|tamsulosin\s*\+\s*deflazacort|buclizine|"
+                r"hydroxychloroquine.*schedule\s*h1|oxytocin.*(?:schedule\s*h1|prohibition|import)",
+                flags=re.I,
+            )
+            try:
+                resp = _get_with_retry(client, DEFAULT_CDSCO_GAZETTE_URL)
+                if resp.status_code < 400:
+                    for cells, dl_url in _extract_table_rows(resp.text, DEFAULT_CDSCO_GAZETTE_URL):
+                        if not dl_url or dl_url in seen_urls or len(cells) < 2:
+                            continue
+                        title = cells[1]
+                        if bulk_fdc_dup_re.search(title):
+                            continue
+                        date_raw = cells[2] if len(cells) > 2 else ""
+                        size_txt = cells[4] if len(cells) > 4 else None
+
+                        if restriction_gazette_re.search(title) and not re.search(
+                            r"prohibition\s+of\s+(?:all\s+formulations|veterinary|colistin)|banning\s+of|banning\s+nimesulide",
+                            title,
+                            flags=re.I,
+                        ):
+                            seen_urls.add(dl_url)
+                            subdiv = (
+                                "Schedule Control"
+                                if re.search(r"schedule\s*(?:h1|h\b|g\b|k\b)", title, flags=re.I)
+                                else "Statutory Restriction (Gazette)"
+                            )
+                            restriction_docs.append(
+                                _make_doc(
+                                    title=title,
+                                    committee_code="REGULATORY_RESTRICTIONS",
+                                    committee_name="CDSCO Regulatory Restrictions & Safety Alerts",
+                                    subdivision_name=subdiv,
+                                    date_raw=date_raw,
+                                    dl_url=dl_url,
+                                    page_url=DEFAULT_CDSCO_GAZETTE_URL,
+                                    size_text=size_txt,
+                                )
+                            )
+                        elif ban_gazette_re.search(title):
+                            seen_urls.add(dl_url)
+                            banned_docs.append(
+                                _make_doc(
+                                    title=title,
+                                    committee_code="BANNED_DRUGS",
+                                    committee_name="CDSCO Banned Drugs (Sec. 26A)",
+                                    subdivision_name="Gazette Prohibition Notice",
+                                    date_raw=date_raw,
+                                    dl_url=dl_url,
+                                    page_url=DEFAULT_CDSCO_GAZETTE_URL,
+                                    size_text=size_txt,
+                                )
+                            )
+                else:
+                    inaccessible.append({"url": DEFAULT_CDSCO_GAZETTE_URL, "error": f"HTTP {resp.status_code}"})
+            except Exception as exc:
+                logger.warning("Failed discovering CDSCO Gazette restrictions: %s", exc)
+                inaccessible.append({"url": DEFAULT_CDSCO_GAZETTE_URL, "error": str(exc)})
+
+            time.sleep(self.request_delay)
+
+            # 3. Drug-specific Restriction & Cancellation Circulars / Public Notices
+            circular_keep_re = re.compile(
+                r"restriction\s+on\s+use\s+of\s+formulations|cancellation\s+of\s+permission\s+of\s+fdc|"
+                r"strict\s+regulatory\s+control\s+over\s+the\s+manufacture|"
+                r"indiscriminate\s+use\s+of\s+painkillers|rational\s+use\s+of\s+antibiotics|"
+                r"safety\s+of\s+ranitidine|who\s+alert\s+on\s+falsified|"
+                r"unapproved\s+drug\s+product|prohibits\s+to\s+import,\s*manufacture,\s*sale",
+                flags=re.I,
+            )
+            for src_url, subdiv_label in (
+                (DEFAULT_CDSCO_CIRCULARS_URL, "Regulatory Circular"),
+                (DEFAULT_CDSCO_PUBLIC_NOTICES_URL, "Safety / Cancellation Notice"),
+            ):
+                try:
+                    resp = _get_with_retry(client, src_url)
+                    if resp.status_code < 400:
+                        for cells, dl_url in _extract_table_rows(resp.text, src_url):
+                            if not dl_url or dl_url in seen_urls or len(cells) < 2:
+                                continue
+                            title = cells[1]
+                            if not circular_keep_re.search(title):
+                                continue
+                            seen_urls.add(dl_url)
+                            restriction_docs.append(
+                                _make_doc(
+                                    title=title,
+                                    committee_code="REGULATORY_RESTRICTIONS",
+                                    committee_name="CDSCO Regulatory Restrictions & Safety Alerts",
+                                    subdivision_name=subdiv_label,
+                                    date_raw=cells[2] if len(cells) > 2 else "",
+                                    dl_url=dl_url,
+                                    page_url=src_url,
+                                    size_text=cells[4] if len(cells) > 4 else None,
+                                )
+                            )
+                except Exception as exc:
+                    logger.warning("Failed discovering %s: %s", src_url, exc)
+                    inaccessible.append({"url": src_url, "error": str(exc)})
+                time.sleep(self.request_delay)
+
+            # 4. Official CDSCO ADR Safety Signal & Prescribing Information Update Directives
+            # Table columns: [S.no, Drug Name, ADR Detected, Release Date, Download Pdf, Pdf Size]
+            try:
+                resp = _get_with_retry(client, DEFAULT_CDSCO_ADR_URL)
+                if resp.status_code < 400:
+                    for cells, dl_url in _extract_table_rows(resp.text, DEFAULT_CDSCO_ADR_URL):
+                        if len(cells) < 4:
+                            continue
+                        sno, drug_name, adr_detected, rel_date = cells[0], cells[1], cells[2], cells[3]
+                        if not drug_name or drug_name.lower() in ("drug name", "s.no"):
+                            continue
+                        adr_entries.append(
+                            {
+                                "sno": sno,
+                                "drug_name": drug_name,
+                                "adr_detected": adr_detected,
+                                "release_date": parse_date_to_iso(rel_date),
+                                "release_date_raw": rel_date,
+                                "source_url": dl_url or DEFAULT_CDSCO_ADR_URL,
+                                "source_page_url": DEFAULT_CDSCO_ADR_URL,
+                                "pdf_size_text": cells[5] if len(cells) > 5 else None,
+                            }
+                        )
+                else:
+                    inaccessible.append({"url": DEFAULT_CDSCO_ADR_URL, "error": f"HTTP {resp.status_code}"})
+            except Exception as exc:
+                logger.warning("Failed discovering CDSCO ADR safety directives: %s", exc)
+                inaccessible.append({"url": DEFAULT_CDSCO_ADR_URL, "error": str(exc)})
+
+        return {
+            "banned_documents": banned_docs,
+            "restriction_documents": restriction_docs,
+            "adr_entries": adr_entries,
+            "inaccessible_urls": inaccessible,
+        }

@@ -9,6 +9,7 @@ window.CDSCOApp = (() => {
   const VIEW_META = {
     overview: ["Overview", OverviewView],
     approved: ["Approved drugs", ApprovedView],
+    restrictions: ["Bans and restrictions", RestrictionsView],
     search: ["Search and A–Z", SearchView],
     timeline: ["Drug timeline", TimelineView],
     manufacturers: ["Manufacturers", ManufacturersView],
@@ -61,7 +62,7 @@ window.CDSCOApp = (() => {
           opts.filters || null,
           opts.tab || null
         );
-      } else if (viewName === "approved") {
+      } else if (viewName === "approved" || viewName === "restrictions") {
         await viewMod.render(container, opts);
       } else if (viewName === "timeline") {
         await viewMod.render(container, opts.query || "");

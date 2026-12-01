@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query, Request
 
 from backend.search.approval_intelligence import list_all_approval_evidence
+from backend.search.restriction_intelligence import list_all_restrictions
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -316,6 +317,26 @@ def list_inferred_approvals(
         drug_type=drug_type,
         query=q,
         committee=committee,
+        sort=sort,
+        limit=limit,
+    )
+
+
+@router.get("/restrictions")
+def list_regulatory_restrictions(
+    request: Request,
+    category: str = Query("all", description="all|banned_sale|restricted_use|schedule_control|adr_safety|committee_prohibition"),
+    drug_type: str = Query("all", description="all|single_salt|fdc"),
+    q: str = Query(""),
+    sort: str = Query("newest"),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """List all official CDSCO Banned Drugs (Sec. 26A), Restricted FDCs, Schedule Controls, ADR Safety Directives, and Committee Prohibitions."""
+    return list_all_restrictions(
+        request.app.state.db,
+        category=category,
+        drug_type=drug_type,
+        query=q,
         sort=sort,
         limit=limit,
     )

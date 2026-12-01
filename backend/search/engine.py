@@ -11,6 +11,7 @@ from rapidfuzz import fuzz
 
 from backend.database.db import DatabaseManager
 from backend.search.approval_intelligence import evaluate_decision_approval_signal
+from backend.search.restriction_intelligence import evaluate_decision_restriction_signal
 from backend.search.external import (
     NO_RESULT_LEGAL_DISCLAIMER,
     NO_RESULT_PRIMARY_NOTICE,
@@ -249,6 +250,7 @@ class RegulatorySearchEngine:
             except Exception:
                 r["confidence_flags"] = []
             r["approval_signal"] = evaluate_decision_approval_signal(r)
+            r["restriction_signal"] = evaluate_decision_restriction_signal(r)
         return rows
 
     def _search_strict_fdc(
