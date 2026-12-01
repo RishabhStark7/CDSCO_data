@@ -978,18 +978,34 @@ table.data-table tbody tr.selected-row {
   padding: var(--sp-1);
 }
 .ac-item {
-  height: 34px;
-  padding: 0 var(--sp-3);
+  min-height: 34px;
+  padding: 6px var(--sp-3);
   border-radius: var(--r-control);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   cursor: pointer;
   font-size: 13px;
+  line-height: 20px;
+  overflow: hidden;
 }
 .ac-item:hover { background: var(--bg-raised); }
-.ac-type { font-size: 12px; color: var(--text-muted); }
+.ac-item > span:first-child,
+.ac-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.ac-type {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
 
 /* Progress Track */
 .progress-well {

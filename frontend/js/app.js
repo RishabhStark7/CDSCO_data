@@ -476,8 +476,8 @@ window.CDSCOApp = (() => {
             .slice(0, 8)
             .map(
               (s) => `
-              <div class="ac-item" data-val="${esc(s.label)}">
-                <span style="font-weight:500;">${esc(s.label)}</span>
+              <div class="ac-item" data-val="${esc(s.label)}" title="${esc(s.label)}">
+                <span class="ac-label">${esc(s.label)}</span>
                 <span class="ac-type">${esc(s.type)}</span>
               </div>`
             )

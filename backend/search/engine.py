@@ -962,12 +962,17 @@ class RegulatorySearchEngine:
 
         with self.db.read_connection() as conn:
             if category in ("all", "drug", "ingredient"):
-                # Prioritize drugs actually present in decisions
+                # Prioritize concise drug/product names actually present in decisions (exclude long DTAB/DCC agenda sentences)
                 for r in conn.execute(
                     """
                     SELECT DISTINCT drug_name FROM decisions
-                    WHERE drug_name IS NOT NULL AND LOWER(drug_name) LIKE '%' || ? || '%'
-                    ORDER BY CASE WHEN LOWER(drug_name) LIKE ? || '%' THEN 0 ELSE 1 END, drug_name
+                    WHERE drug_name IS NOT NULL
+                      AND LENGTH(TRIM(drug_name)) BETWEEN 2 AND 110
+                      AND LOWER(TRIM(drug_name)) NOT LIKE 'consideration of%'
+                      AND LOWER(TRIM(drug_name)) NOT LIKE '(additional agenda%'
+                      AND LOWER(drug_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(drug_name) LIKE ? || '%' THEN 0 ELSE 1 END,
+                             LENGTH(drug_name) ASC, drug_name
                     LIMIT ?
                     """,
                     (q, q, limit),
@@ -977,8 +982,10 @@ class RegulatorySearchEngine:
                 for r in conn.execute(
                     """
                     SELECT canonical_name, is_salt_form FROM ingredients
-                    WHERE LOWER(canonical_name) LIKE '%' || ? || '%'
-                    ORDER BY CASE WHEN LOWER(canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END, canonical_name
+                    WHERE LENGTH(TRIM(canonical_name)) <= 110
+                      AND LOWER(canonical_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END,
+                             LENGTH(canonical_name) ASC, canonical_name
                     LIMIT ?
                     """,
                     (q, q, limit),
