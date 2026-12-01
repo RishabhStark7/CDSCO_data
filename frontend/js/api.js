@@ -29,6 +29,7 @@ window.CDSCOApi = (() => {
   return {
     qs,
     getOverview: () => request("/api/overview"),
+    getOverviewInsights: (window = "30d") => request(`/api/overview/insights${qs({ window })}`),
     getCharts: () => request("/api/charts"),
     getFilterOptions: () => request("/api/filters/options"),
     search: (params) => request(`/api/search${qs(params)}`),

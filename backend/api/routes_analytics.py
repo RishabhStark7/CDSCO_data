@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from typing import Any
+
 from fastapi import APIRouter, Query, Request
 
-from backend.search.approval_intelligence import list_all_approval_evidence
-from backend.search.restriction_intelligence import list_all_restrictions
+from backend.search.approval_intelligence import (
+    evaluate_decision_approval_signal,
+    list_all_approval_evidence,
+)
+from backend.search.restriction_intelligence import (
+    evaluate_decision_restriction_signal,
+    list_all_restrictions,
+)
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -83,6 +92,358 @@ def get_overview(request: Request):
             "pending_review": data_layers.get("pending_review", 0),
         },
         "worker_status": worker_status,
+    }
+
+
+_WINDOW_DAYS: dict[str, tuple[int, str]] = {
+    "7d": (7, "Past 7 days"),
+    "30d": (30, "Past 30 days"),
+    "90d": (90, "Past 90 days"),
+    "1y": (365, "Past 12 months"),
+}
+
+
+def _summarize_window_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    approved_rows: list[dict[str, Any]] = []
+    restriction_rows: list[dict[str, Any]] = []
+    approved_single = 0
+    approved_fdc = 0
+    approved_phase4 = 0
+    approved_phase3 = 0
+    approved_official = 0
+
+    bans_count = 0
+    restricted_use_count = 0
+    schedule_controls_count = 0
+    adr_alerts_count = 0
+    committee_prohib_count = 0
+
+    ct_rec_count = 0
+    label_updates_count = 0
+    rejected_count = 0
+    deferred_or_data_count = 0
+
+    subdiv_counts: dict[str, int] = {}
+    mfr_counts: dict[str, int] = {}
+
+    for r in rows:
+        ap = evaluate_decision_approval_signal(r)
+        rs = evaluate_decision_restriction_signal(r)
+        cls = r.get("decision_classification") or ""
+
+        if ap["is_inferred_approved"]:
+            rc = dict(r)
+            rc["approval_signal"] = ap
+            approved_rows.append(rc)
+            if ap.get("drug_type") == "fdc":
+                approved_fdc += 1
+            else:
+                approved_single += 1
+            codes = ap.get("signal_codes") or []
+            if "official_approved" in codes:
+                approved_official += 1
+            if "phase4_pms" in codes:
+                approved_phase4 += 1
+            if "phase3_cleared" in codes:
+                approved_phase3 += 1
+
+        if rs["is_restricted"]:
+            rc = dict(r)
+            rc["restriction_signal"] = rs
+            restriction_rows.append(rc)
+            cat = rs.get("category")
+            if cat == "banned_sale":
+                bans_count += 1
+            elif cat == "restricted_use":
+                restricted_use_count += 1
+            elif cat == "schedule_control":
+                schedule_controls_count += 1
+            elif cat == "adr_safety":
+                adr_alerts_count += 1
+            elif cat == "committee_prohibition":
+                committee_prohib_count += 1
+
+        if cls == "Clinical Trial Recommended":
+            ct_rec_count += 1
+        if cls in ("Package Insert Update Recommended", "Safety / ADR Label Update"):
+            label_updates_count += 1
+        if cls in ("Not Recommended", "Clinical Trial Not Recommended"):
+            rejected_count += 1
+        if cls in ("Deferred", "Additional Data Requested", "Revised Protocol Requested"):
+            deferred_or_data_count += 1
+
+        sub = (r.get("subdivision_name") or "").strip()
+        if sub and (r.get("committee_code") or "").upper() == "SEC":
+            clean_sub = sub.replace("SEC ", "").strip()
+            subdiv_counts[clean_sub] = subdiv_counts.get(clean_sub, 0) + 1
+
+        mfr = (r.get("manufacturer_canonical") or r.get("manufacturer_name") or "").strip()
+        if mfr and len(mfr) >= 3:
+            mfr_counts[mfr] = mfr_counts.get(mfr, 0) + 1
+
+    total_restrictions_actions = bans_count + restricted_use_count + schedule_controls_count + adr_alerts_count
+
+    return {
+        "total_decisions": len(rows),
+        "approved": {
+            "total": len(approved_rows),
+            "single_salts": approved_single,
+            "fdcs": approved_fdc,
+            "phase4_pms": approved_phase4,
+            "phase3_cleared": approved_phase3,
+            "official_list": approved_official,
+        },
+        "restrictions": {
+            "total": total_restrictions_actions,
+            "bans_sec26a": bans_count,
+            "restricted_use": restricted_use_count,
+            "schedule_controls": schedule_controls_count,
+            "adr_alerts": adr_alerts_count,
+            "committee_prohibitions": committee_prohib_count,
+        },
+        "pipeline": {
+            "clinical_trials_recommended": ct_rec_count,
+            "label_updates": label_updates_count,
+        },
+        "scrutiny": {
+            "total": rejected_count + deferred_or_data_count,
+            "rejected": rejected_count,
+            "deferred_or_data_requested": deferred_or_data_count,
+        },
+        "top_therapeutic_areas": [
+            {"label": k, "value": v}
+            for k, v in sorted(subdiv_counts.items(), key=lambda x: (-x[1], x[0]))[:6]
+        ],
+        "top_applicants": [
+            {"label": k, "value": v}
+            for k, v in sorted(mfr_counts.items(), key=lambda x: (-x[1], x[0]))[:6]
+        ],
+        "_approved_rows": approved_rows,
+        "_restriction_rows": restriction_rows,
+    }
+
+
+@router.get("/overview/insights")
+def get_overview_insights(
+    request: Request,
+    window: str = Query("30d", description="7d|30d|90d|1y"),
+):
+    """Actionable regulatory intelligence summary for the Overview dashboard across selectable time windows."""
+    db = request.app.state.db
+    win_key = window.strip().lower()
+    if win_key not in _WINDOW_DAYS:
+        win_key = "30d"
+    days, label = _WINDOW_DAYS[win_key]
+
+    with db.read_connection() as conn:
+        max_dt_row = conn.execute(
+            "SELECT MAX(meeting_date) AS d FROM decisions WHERE meeting_date IS NOT NULL AND meeting_date <= date('now', '+7 days')"
+        ).fetchone()
+        max_dt = max_dt_row["d"] if max_dt_row and max_dt_row["d"] else date.today().isoformat()
+        try:
+            anchor = date.fromisoformat(max_dt[:10])
+        except ValueError:
+            anchor = date.today()
+
+        curr_start = (anchor - timedelta(days=days)).isoformat()
+        prev_start = (anchor - timedelta(days=days * 2)).isoformat()
+        anchor_iso = anchor.isoformat()
+
+        # Fetch current + prior window decisions in one clean indexed query
+        window_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT d.*, c.code AS committee_code, doc.source_url AS document_source_url
+                FROM decisions d
+                LEFT JOIN committees c ON c.id = d.committee_id
+                LEFT JOIN documents doc ON doc.id = d.document_id
+                WHERE d.meeting_date IS NOT NULL
+                  AND d.meeting_date >= ?
+                  AND d.meeting_date <= ?
+                ORDER BY d.meeting_date DESC, d.id DESC
+                """,
+                (prev_start, anchor_iso),
+            ).fetchall()
+        ]
+
+        # Also fetch latest official compliance milestones across the archive for the Compliance Pulse strip
+        latest_ban_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT d.*, c.code AS committee_code
+                FROM decisions d
+                JOIN committees c ON c.id = d.committee_id
+                WHERE d.decision_classification = 'Banned / Prohibited (Sec. 26A)'
+                ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END, d.meeting_date DESC, d.id DESC
+                LIMIT 20
+                """
+            ).fetchall()
+        ]
+        latest_sched_row = conn.execute(
+            """
+            SELECT d.*, c.code AS committee_code
+            FROM decisions d
+            JOIN committees c ON c.id = d.committee_id
+            WHERE d.decision_classification = 'Restricted / Regulated'
+              AND (LOWER(COALESCE(d.subdivision_name,'')) LIKE '%schedule%' OR LOWER(COALESCE(d.drug_name,'')) LIKE '%schedule%')
+            ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END, d.meeting_date DESC, d.id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        latest_adr_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT d.*, c.code AS committee_code
+                FROM decisions d
+                JOIN committees c ON c.id = d.committee_id
+                WHERE d.decision_classification = 'Safety / ADR Label Update'
+                ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END, d.meeting_date DESC, d.id DESC
+                LIMIT 6
+                """
+            ).fetchall()
+        ]
+        latest_restr_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT d.*, c.code AS committee_code
+                FROM decisions d
+                JOIN committees c ON c.id = d.committee_id
+                WHERE c.code IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')
+                   OR d.decision_classification IN ('Banned / Prohibited (Sec. 26A)', 'Restricted / Regulated', 'Safety / ADR Label Update')
+                ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END, d.meeting_date DESC, d.id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+        ]
+
+        total_decisions = conn.execute("SELECT COUNT(*) AS c FROM decisions").fetchone()["c"]
+        total_docs = conn.execute("SELECT COUNT(*) AS c FROM documents").fetchone()["c"]
+        extracted_docs = conn.execute("SELECT COUNT(*) AS c FROM documents WHERE processing_status = 'extracted'").fetchone()["c"]
+        total_bans_restr = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM decisions d
+            LEFT JOIN committees c ON c.id = d.committee_id
+            WHERE c.code IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')
+               OR d.decision_classification IN ('Banned / Prohibited (Sec. 26A)', 'Restricted / Regulated', 'Safety / ADR Label Update', 'Prohibition Recommended')
+            """
+        ).fetchone()["c"]
+
+    curr_rows = [r for r in window_rows if (r.get("meeting_date") or "") >= curr_start]
+    prev_rows = [r for r in window_rows if (r.get("meeting_date") or "") < curr_start]
+
+    curr_summary = _summarize_window_rows(curr_rows)
+    prev_summary = _summarize_window_rows(prev_rows)
+
+    latest_approvals = curr_summary.pop("_approved_rows")[:6]
+    window_restrictions = curr_summary.pop("_restriction_rows")
+    prev_summary.pop("_approved_rows", None)
+    prev_summary.pop("_restriction_rows", None)
+
+    # Enrich latest_restrictions with restriction_signal (use window restrictions if >= 4, else latest overall)
+    feed_restrictions = window_restrictions[:6] if len(window_restrictions) >= 4 else latest_restr_rows[:6]
+    for r in feed_restrictions:
+        if "restriction_signal" not in r:
+            r["restriction_signal"] = evaluate_decision_restriction_signal(r)
+
+    # Build concise, clickable Compliance Pulse items (real latest regulatory actions)
+    pulse_items: list[dict[str, Any]] = []
+    if latest_adr_rows:
+        top_adr_dt = latest_adr_rows[0].get("meeting_date")
+        same_day_adrs = [r for r in latest_adr_rows if r.get("meeting_date") == top_adr_dt]
+        drug_names = ", ".join(r.get("drug_name") or "" for r in same_day_adrs[:3])
+        pulse_items.append(
+            {
+                "kind": "adr_safety",
+                "tag": "ADR alert",
+                "tag_cls": "warn",
+                "date": top_adr_dt,
+                "title": f"{len(same_day_adrs)} ADR label-update directive{'s' if len(same_day_adrs) != 1 else ''}: {drug_names}",
+                "action_view": "restrictions",
+                "action_opts": {"category": "adr_safety"},
+                "decision_id": same_day_adrs[0]["id"],
+            }
+        )
+    if latest_ban_rows:
+        top_ban_dt = latest_ban_rows[0].get("meeting_date")
+        same_day_bans = [r for r in latest_ban_rows if r.get("meeting_date") == top_ban_dt]
+        gaz = latest_ban_rows[0].get("application_number") or "Sec. 26A"
+        ban_title = (
+            f"{len(same_day_bans)} FDCs banned under Sec. 26A ({gaz})"
+            if len(same_day_bans) > 1
+            else f"Sec. 26A ban: {(same_day_bans[0].get('drug_name') or '')[:68]} ({gaz})"
+        )
+        pulse_items.append(
+            {
+                "kind": "banned_sale",
+                "tag": "Sec. 26A ban",
+                "tag_cls": "negative",
+                "date": top_ban_dt,
+                "title": ban_title,
+                "action_view": "restrictions",
+                "action_opts": {"category": "banned_sale"},
+                "decision_id": same_day_bans[0]["id"],
+            }
+        )
+    if latest_sched_row:
+        sr = dict(latest_sched_row)
+        gaz = sr.get("application_number") or "Drugs Rules"
+        pulse_items.append(
+            {
+                "kind": "schedule_control",
+                "tag": "Schedule control",
+                "tag_cls": "warn",
+                "date": sr.get("meeting_date"),
+                "title": f"{(sr.get('drug_name') or '')[:74]} ({gaz})",
+                "action_view": "restrictions",
+                "action_opts": {"category": "schedule_control"},
+                "decision_id": sr["id"],
+            }
+        )
+    if latest_approvals:
+        top_ap = latest_approvals[0]
+        pulse_items.append(
+            {
+                "kind": "approved",
+                "tag": "Approval",
+                "tag_cls": "positive",
+                "date": top_ap.get("meeting_date"),
+                "title": f"{curr_summary['approved']['total']} approved in {label.lower()} · Latest: {(top_ap.get('drug_name') or '')[:55]}",
+                "action_view": "approved",
+                "action_opts": {"signal": "all"},
+                "decision_id": top_ap["id"],
+            }
+        )
+
+    return {
+        "window": {
+            "key": win_key,
+            "label": label,
+            "days": days,
+            "date_from": curr_start,
+            "date_to": anchor_iso,
+        },
+        "current": curr_summary,
+        "previous": {
+            "total_decisions": prev_summary["total_decisions"],
+            "approved_total": prev_summary["approved"]["total"],
+            "restrictions_total": prev_summary["restrictions"]["total"],
+            "clinical_trials_recommended": prev_summary["pipeline"]["clinical_trials_recommended"],
+            "scrutiny_total": prev_summary["scrutiny"]["total"],
+        },
+        "compliance_pulse": pulse_items,
+        "latest_approvals": latest_approvals,
+        "latest_restrictions": feed_restrictions,
+        "archive_totals": {
+            "total_decisions": int(total_decisions),
+            "total_documents": int(total_docs),
+            "extracted_documents": int(extracted_docs),
+            "total_bans_and_restrictions": int(total_bans_restr),
+            "latest_activity_date": anchor_iso,
+        },
     }
 
 
