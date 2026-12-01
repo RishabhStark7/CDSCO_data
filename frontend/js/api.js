@@ -64,6 +64,8 @@ window.CDSCOApi = (() => {
       request("/api/updates/trigger", { method: "POST", body: JSON.stringify(payload) }),
     syncRestrictions: () =>
       request("/api/updates/sync-restrictions", { method: "POST" }),
+    checkUpdatesIfStale: (minIntervalMinutes = 15) =>
+      request(`/api/updates/check-if-stale${qs({ min_interval_minutes: minIntervalMinutes })}`, { method: "POST" }),
     processPending: (payload = {}) =>
       request("/api/updates/process-pending", { method: "POST", body: JSON.stringify(payload) }),
     pauseUpdate: () =>

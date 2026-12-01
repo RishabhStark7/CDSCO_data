@@ -60,6 +60,11 @@ window.UpdatesView = (() => {
                 : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check new PDFs" : "Resume download"}</button>`
             }
             <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Sync all sources</button>
+            ${
+              (updStatus.total_failed || 0) > 0 && updStatus.status !== "running"
+                ? `<button class="btn btn-outline btn-sm" id="retryFailedBtn">Retry ${updStatus.total_failed} failed</button>`
+                : ""
+            }
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export Excel</a>
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Export CSV</a>
           </div>
@@ -255,6 +260,13 @@ window.UpdatesView = (() => {
 
     const pauseBtn = document.getElementById("pauseUpdateBtn");
     if (pauseBtn) pauseBtn.addEventListener("click", (e) => runBtnAction(e.currentTarget, () => CDSCOApi.pauseUpdate()));
+
+    const retryFailedBtn = document.getElementById("retryFailedBtn");
+    if (retryFailedBtn) {
+      retryFailedBtn.addEventListener("click", (e) =>
+        runBtnAction(e.currentTarget, () => CDSCOApi.processPending({ limit: 0, include_failed: true }))
+      );
+    }
 
     const resumeBtn = document.getElementById("extractAllRemainingBtn");
     if (resumeBtn) {

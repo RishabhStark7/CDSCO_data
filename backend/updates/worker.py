@@ -689,6 +689,35 @@ class UpdateWorker:
                 errors=errors,
             )
 
+    def start_background_update_if_stale(self, min_interval_minutes: int = 15) -> tuple[bool, str]:
+        """Trigger a non-blocking incremental CDSCO update on page load/refresh if stale (>= min_interval_minutes)."""
+        if self._get_pref("auto_update_on_startup", "true").lower() != "true":
+            return False, "Auto-check is disabled in settings."
+        with self._lock:
+            if self._state["status"] == "running":
+                return False, "Update already running."
+            last_str = self._state.get("last_successful_update") or self._state.get("completed_at")
+        if not last_str:
+            with self.db.read_connection() as conn:
+                row = conn.execute(
+                    "SELECT MAX(completed_at) AS ts FROM scrape_history WHERE status = 'completed'"
+                ).fetchone()
+                last_str = row["ts"] if row else None
+        if last_str:
+            try:
+                norm = last_str.replace("Z", "+00:00")
+                last_dt = datetime.fromisoformat(norm)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                age_sec = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                if age_sec < min_interval_minutes * 60:
+                    return False, f"Archive checked {int(age_sec // 60)}m ago; next auto-check in {max(1, int((min_interval_minutes * 60 - age_sec) // 60))}m."
+            except Exception:
+                pass
+        run_scrape = self._get_pref("auto_scrape_on_startup", "true").lower() == "true"
+        started = self.start_background_update(run_sync=True, run_scrape=run_scrape)
+        return started, ("Started incremental check for new CDSCO PDFs and URLs." if started else "Update already running.")
+
     def start_background_update(
         self,
         run_sync: bool = True,
@@ -975,9 +1004,24 @@ class UpdateWorker:
 
         self._refresh_archive_counters()
 
-        # Phase 2 (Incremental Refresh): ONLY download brand-new documents discovered after existing DB records!
+        # Phase 2 (Incremental Refresh): Download brand-new documents + auto-retry transient failed downloads (not 404s)
         if bf_done:
-            if not newly_discovered_ids:
+            with self.db.read_connection() as conn:
+                retryable_failed_ids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        """
+                        SELECT id FROM documents
+                        WHERE processing_status = 'failed'
+                          AND LOWER(COALESCE(error_message, '')) NOT LIKE '%http 404%'
+                          AND LOWER(COALESCE(error_message, '')) NOT LIKE '%not a valid pdf%'
+                          AND LOWER(COALESCE(error_message, '')) NOT LIKE '%downloaded content%'
+                        LIMIT 25
+                        """
+                    ).fetchall()
+                ]
+            work_ids = list(dict.fromkeys(newly_discovered_ids + retryable_failed_ids))
+            if not work_ids:
                 return {
                     "run_uid": discovery.run_uid,
                     "mode": "incremental_refresh",
@@ -992,7 +1036,8 @@ class UpdateWorker:
                     "inaccessible_urls": discovery.inaccessible_urls,
                 }
             batch_summary = self.process_discovered_documents(
-                document_ids=newly_discovered_ids,
+                document_ids=work_ids,
+                include_failed=bool(retryable_failed_ids),
                 limit=max_new_docs if max_new_docs > 0 else 0,
                 request_delay=request_delay,
                 phase_label="Incremental refresh (new CDSCO releases)",

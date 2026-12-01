@@ -105,6 +105,18 @@ def sync_restrictions(request: Request):
     }
 
 
+@router.post("/updates/check-if-stale")
+def check_updates_if_stale(request: Request, min_interval_minutes: int = 15):
+    started, msg = request.app.state.worker.start_background_update_if_stale(
+        min_interval_minutes=max(1, min(1440, min_interval_minutes))
+    )
+    return {
+        "started": started,
+        "message": msg,
+        "status": request.app.state.worker.get_status(),
+    }
+
+
 @router.post("/sync/check")
 def sync_from_github(request: Request):
     mgr = SyncManager(request.app.state.db)

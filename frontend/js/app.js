@@ -552,7 +552,8 @@ window.CDSCOApp = (() => {
     });
 
     navigate("overview");
-    pollUpdateStatus();
+    // On every page load/refresh, check for newly published CDSCO PDFs & URLs if >= 15 min since last check
+    CDSCOApi.checkUpdatesIfStale(15).catch(() => {}).finally(() => pollUpdateStatus());
   }
 
   if (document.readyState === "loading") {
