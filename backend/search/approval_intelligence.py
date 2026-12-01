@@ -83,29 +83,53 @@ def _extract_matching_sentence(text: str, pattern: re.Pattern[str]) -> str:
 
 
 def evaluate_decision_approval_signal(record: dict[str, Any]) -> dict[str, Any]:
-    """Determine if a CDSCO decision provides Phase IV/PMS or Phase III Cleared approval evidence.
+    """Determine if a CDSCO decision provides Official Approved New Drug, Phase IV/PMS, or Phase III Cleared evidence.
 
     Rules:
-    - Independent final verification (`final_regulatory_action` + `Verified`) always ranks highest.
+    - Official CDSCO Approved New Drugs list entries (`committee_code == 'APPROVED_DRUGS'`) rank highest as official Single Salt / FDC approvals.
+    - Independent final verification (`final_regulatory_action` + `Verified`) also ranks as verified final approval.
     - Excludes pure statutory/policy agenda items (DTAB/DCC rule amendments without a drug/firm).
     - Strictly checks operative committee recommendation so rejected/deferred Phase III/IV requests are NOT marked approved.
     """
+    comm_code = (record.get("committee_code") or "").upper()
+    comm_name = (record.get("committee_name") or "").upper()
+    is_fdc = bool(record.get("is_fdc")) or (record.get("proposal_type") or "").upper() == "FDC" or (record.get("ingredient_count") or 0) >= 2
+    drug_type = "fdc" if is_fdc else "single_salt"
+    drug_type_label = "FDC" if is_fdc else "Single Salt"
+
+    # 0. Official CDSCO Approved New Drugs portal list (Single Salts & FDCs)
+    if comm_code == "APPROVED_DRUGS" or "APPROVED NEW DRUGS" in comm_name:
+        excerpt = collapse_whitespace(record.get("recommendation_summary") or record.get("exact_recommendation") or "")[:300]
+        return {
+            "is_inferred_approved": True,
+            "is_official_approved": True,
+            "drug_type": drug_type,
+            "drug_type_label": drug_type_label,
+            "approval_basis": f"Official CDSCO Approved ({drug_type_label})",
+            "signal_codes": ["official_approved"],
+            "evidence_excerpt": excerpt or f"Officially listed in CDSCO Approved New Drugs ({drug_type_label}).",
+        }
+
     # 1. Independently verified final approval
     if record.get("final_regulatory_action") and record.get("verification_status") == "Verified":
         return {
             "is_inferred_approved": True,
+            "is_official_approved": True,
+            "drug_type": drug_type,
+            "drug_type_label": drug_type_label,
             "approval_basis": "Independently Verified Final Approval",
-            "signal_codes": ["verified_final_approval"],
+            "signal_codes": ["verified_final_approval", "official_approved"],
             "evidence_excerpt": str(record["final_regulatory_action"]),
         }
 
     # Skip generic DTAB/DCC rule/medical-device policy agendas without a drug or manufacturer
-    comm_code = (record.get("committee_code") or "").upper()
-    comm_name = (record.get("committee_name") or "").upper()
     is_policy_body = comm_code in ("DTAB", "DCC") or "DTAB" in comm_name or "DCC" in comm_name
     if is_policy_body and not record.get("manufacturer_name") and (record.get("decision_classification") == "Regulatory Amendment Recommended"):
         return {
             "is_inferred_approved": False,
+            "is_official_approved": False,
+            "drug_type": drug_type,
+            "drug_type_label": drug_type_label,
             "approval_basis": None,
             "signal_codes": [],
             "evidence_excerpt": None,
@@ -172,6 +196,9 @@ def evaluate_decision_approval_signal(record: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "is_inferred_approved": True,
+        "is_official_approved": False,
+        "drug_type": drug_type,
+        "drug_type_label": drug_type_label,
         "approval_basis": basis,
         "signal_codes": signals,
         "evidence_excerpt": excerpts[0] if excerpts else operative[:280],
@@ -181,16 +208,18 @@ def evaluate_decision_approval_signal(record: dict[str, Any]) -> dict[str, Any]:
 def list_all_approval_evidence(
     db: DatabaseManager,
     signal_filter: str = "all",
+    drug_type: str = "all",
     query: str = "",
     committee: str | None = None,
     sort: str = "newest",
     limit: int = 500,
 ) -> dict[str, Any]:
-    """Scan all indexed decisions and return every record with Phase IV / PMS or Phase III Cleared approval evidence."""
+    """Scan all indexed decisions and return every record with Official CDSCO Approved New Drug, Phase IV/PMS, or Phase III Cleared evidence."""
     where = [
         "d.decision_classification NOT IN ('Not Recommended', 'Clinical Trial Not Recommended', 'Prohibition Recommended', 'Deferred', 'Additional Data Requested', 'Revised Protocol Requested', 'Further Review Required', 'Referred to Another Committee')",
         """(
-            LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%phase iv%'
+            UPPER(COALESCE(c.code,'')) = 'APPROVED_DRUGS'
+            OR LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%phase iv%'
             OR LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%phase-iv%'
             OR LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%phase 4%'
             OR LOWER(d.exact_recommendation || ' ' || COALESCE(d.proposal_description,'')) LIKE '%post marketing%'
@@ -238,25 +267,45 @@ def list_all_approval_evidence(
         ]
 
     matched: list[dict[str, Any]] = []
+    official_count = 0
     phase4_count = 0
     phase3_count = 0
+    single_salt_count = 0
+    fdc_count = 0
     unique_drugs: set[str] = set()
     unique_docs: set[int] = set()
+
+    dt_norm = (drug_type or "all").strip().lower()
 
     for row in candidates:
         ev = evaluate_decision_approval_signal(row)
         if not ev["is_inferred_approved"]:
             continue
         codes = ev["signal_codes"]
+        row_dt = ev.get("drug_type") or ("fdc" if row.get("is_fdc") else "single_salt")
+
+        if signal_filter == "official_approved" and "official_approved" not in codes:
+            continue
         if signal_filter == "phase4_pms" and "phase4_pms" not in codes:
             continue
         if signal_filter == "phase3_cleared" and "phase3_cleared" not in codes:
             continue
+        if dt_norm in ("single_salt", "single") and row_dt != "single_salt":
+            continue
+        if dt_norm == "fdc" and row_dt != "fdc":
+            continue
 
+        if "official_approved" in codes:
+            official_count += 1
         if "phase4_pms" in codes:
             phase4_count += 1
         if "phase3_cleared" in codes:
             phase3_count += 1
+        if row_dt == "fdc":
+            fdc_count += 1
+        else:
+            single_salt_count += 1
+
         if row.get("drug_name"):
             unique_drugs.add(row["drug_name"].strip().lower())
         if row.get("document_id"):
@@ -271,8 +320,12 @@ def list_all_approval_evidence(
         "total": len(matched),
         "unique_drugs": len(unique_drugs),
         "unique_documents": len(unique_docs),
+        "official_approved_count": official_count,
         "phase4_pms_count": phase4_count,
         "phase3_cleared_count": phase3_count,
+        "single_salt_count": single_salt_count,
+        "fdc_count": fdc_count,
         "signal_filter": signal_filter,
+        "drug_type": dt_norm,
         "results": matched[:limit],
     }

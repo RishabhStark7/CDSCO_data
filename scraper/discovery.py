@@ -37,6 +37,7 @@ KNOWN_COMMITTEE_PATHS: dict[str, tuple[str, str]] = {
     "NDAC": ("New Drug Advisory Committee (NDAC)", "/opencms/opencms/en/Committees/NDAC/"),
     "ASR": ("ASR Committee", "/opencms/opencms/en/Committees/ASR-Committee/"),
     "MISC": ("Miscellaneous Committees", "/opencms/opencms/en/Committees/Miscellaneous/"),
+    "APPROVED_DRUGS": ("CDSCO Approved New Drugs", "/opencms/opencms/en/Approval_new/Approved-New-Drugs/"),
 }
 
 
@@ -251,7 +252,13 @@ class CDSCODiscoveryClient:
 
                 size_txt = collapse_whitespace(cells[col_size].get_text(" ")) if (col_size is not None and col_size < len(cells)) else None
                 m_num = _extract_meeting_number_from_title(title)
-                year = int(meeting_date[:4]) if meeting_date and len(meeting_date) >= 4 else None
+                year = None
+                if committee.code == "APPROVED_DRUGS":
+                    ym = re.search(r"\b(19\d{2}|20\d{2})\b", title)
+                    if ym:
+                        year = int(ym.group(1))
+                if year is None and meeting_date and len(meeting_date) >= 4:
+                    year = int(meeting_date[:4])
 
                 documents.append(
                     DiscoveredDocument(

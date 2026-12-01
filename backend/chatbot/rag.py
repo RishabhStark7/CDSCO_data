@@ -277,9 +277,16 @@ class RegulatoryChatbot:
                 sig_flt = "phase4_pms"
             elif ("phase 3" in low_q or "phase iii" in low_q) and not ("phase 4" in low_q or "phase iv" in low_q or "pms" in low_q):
                 sig_flt = "phase3_cleared"
+            elif "official" in low_q or "new drugs list" in low_q or "salt approval" in low_q:
+                sig_flt = "official_approved"
+            dtype_flt = "all"
+            if re.search(r"\bsingle\s+salts?\b", low_q) and not re.search(r"\bfdcs?\b", low_q):
+                dtype_flt = "single_salt"
+            elif re.search(r"\bfdcs?\b|fixed\s+dose", low_q) and not re.search(r"\bsingle\s+salts?\b", low_q):
+                dtype_flt = "fdc"
             # Strip generic phase/approval phrasing so only a genuine drug/keyword filter remains
             residual = re.sub(
-                r"\b(?:phase|iv|iii|4|3|pms|post[\s\-]*market(?:ing)?|surveillance|cleared|clear|approved|approval|drugs?|products?|list|show|all|or|and|for|in|with|clinical|trials?|stud(?:y|ies)|marketing|recommended|sec|dtab|dcc|docs?|documents?)\b",
+                r"\b(?:phase|iv|iii|4|3|pms|post[\s\-]*market(?:ing)?|surveillance|cleared|clear|approved|approval|drugs?|products?|single|salts?|fdcs?|fixed|dose|official|list|show|all|or|and|for|in|with|clinical|trials?|stud(?:y|ies)|marketing|recommended|sec|dtab|dcc|docs?|documents?)\b",
                 " ",
                 subject,
                 flags=re.I,
@@ -288,16 +295,19 @@ class RegulatoryChatbot:
             ev_data = list_all_approval_evidence(
                 self.db,
                 signal_filter=sig_flt,
+                drug_type=dtype_flt,
                 query=residual,
                 committee=interp["committee"],
                 limit=50,
             )
             records = ev_data["results"]
             status_info = {
-                "status_category": f"{ev_data['total']} Approved Signal Records ({ev_data['unique_drugs']} Drugs)",
+                "status_category": f"{ev_data['total']} Approved Records ({ev_data['unique_drugs']} Drugs)",
                 "summary": (
-                    f"Found {ev_data['total']} records across {ev_data['unique_documents']} CDSCO PDFs "
-                    f"({ev_data['phase4_pms_count']} Phase IV / PMS; {ev_data['phase3_cleared_count']} Phase III Cleared / Marketing Recommended)."
+                    f"Found {ev_data['total']} approved records across {ev_data['unique_documents']} CDSCO PDFs "
+                    f"({ev_data['single_salt_count']} Single Salts, {ev_data['fdc_count']} FDCs; "
+                    f"{ev_data['official_approved_count']} Official CDSCO List, "
+                    f"{ev_data['phase4_pms_count']} Phase IV/PMS, {ev_data['phase3_cleared_count']} Phase III Cleared)."
                 ),
                 "is_final_verified": False,
                 "is_inferred_approved": True,

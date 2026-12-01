@@ -74,6 +74,13 @@ def detect_document_metadata(parsed: ParsedPDF, hints: dict[str, Any] | None = N
         elif re.search(r"\bNDAC\b", combined_probe, flags=re.I):
             committee_code = "NDAC"
             committee_name = "New Drug Advisory Committee (NDAC)"
+        elif re.search(
+            r"list\s+of\s+(?:new\s+)?drugs?\s+approved|additional\s+approval\s+status\s+of\s+drugs|uploadapprovalnewdrugs",
+            combined_probe,
+            flags=re.I,
+        ):
+            committee_code = "APPROVED_DRUGS"
+            committee_name = "CDSCO Approved New Drugs"
         else:
             committee_code = "SEC" if "recommendation" in fname.lower() else "OTHER"
             committee_name = committee_name or committee_code
@@ -87,6 +94,7 @@ def detect_document_metadata(parsed: ParsedPDF, hints: dict[str, Any] | None = N
             "APEX": "Apex Committee",
             "IND": "IND Committee",
             "NDAC": "New Drug Advisory Committee (NDAC)",
+            "APPROVED_DRUGS": "CDSCO Approved New Drugs",
         }
         committee_name = name_map.get(committee_code, committee_code)
 
@@ -565,6 +573,259 @@ def _extract_fallback_narrative(parsed: ParsedPDF, meta: dict[str, Any]) -> list
     return [dec]
 
 
+_APPROVED_FORM_STRIP_RE = re.compile(
+    r"\b(?:"
+    r"bulk\s+drugs?|tablets?|capsules?|injections?|suspensions?|solutions?|syrups?|creams?|gels?|"
+    r"ointments?|drops?|sprays?|powders?|infusions?|vials?|ampoules?|prefilled\s+syringes?|"
+    r"film[\s\-]*coated|sugar[\s\-]*coated|enteric[\s\-]*coated|chewable|dispersible|"
+    r"extended[\s\-]*release|sustained[\s\-]*release|modified[\s\-]*release|delayed[\s\-]*release|"
+    r"controlled[\s\-]*release|immediate[\s\-]*release|oral|topical|ophthalmic|nasal|rectal|"
+    r"intravenous|intramuscular|subcutaneous|sterile|lyophilized|concentrate|emulsion|lotion|"
+    r"shampoo|patch|inhaler|inhalation|spot[\s\-]*on|for\s+injection|for\s+oral|vet\.?|"
+    r"ip|bp|usp|ph\.?\s*eur\.?|each\s+ml\s+contains|eq\.?\s*to|equivalent\s+to|additional\s+indication"
+    r")\b",
+    flags=re.I,
+)
+_APPROVED_STRENGTH_RE = re.compile(
+    r"\b\d+(?:\.\d+)?(?:\s*[/\-–]\s*\d+(?:\.\d+)?)*\s*"
+    r"(?:mg|mcg|ug|µg|g|gm|kg|ml|l|iu|u|%|w/v|w/w|v/v|m/v|mmol|meq|million\s+iu)(?:\s*/\s*\d*(?:\.\d+)?\s*(?:ml|g|mg|l|vial|dose|puff|actuation))?\b",
+    flags=re.I,
+)
+
+
+def _clean_salt_token(fragment: str) -> str:
+    s = collapse_whitespace(fragment)
+    s = re.sub(r"^(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of)\s+", "", s, flags=re.I)
+    s = _APPROVED_STRENGTH_RE.sub(" ", s)
+    s = _APPROVED_FORM_STRIP_RE.sub(" ", s)
+    s = re.sub(r"\([^)]{0,40}\)", " ", s)
+    s = re.sub(r"[^A-Za-z0-9\-\s]", " ", s)
+    s = re.sub(r"\b\d+(?:\.\d+)?\b", " ", s)
+    s = re.sub(r"\b(?:and|with|for|in|of|to|as|by|per|each|contains|containing|new|drug|drugs)\b", " ", s, flags=re.I)
+    s = " ".join(s.split()).strip(" -")
+    return s
+
+
+def _parse_approved_salt_and_fdc(drug_text: str, strength_col: str = "") -> dict[str, Any]:
+    """Classify an official CDSCO Approved New Drug entry cleanly as Single Salt or FDC."""
+    cleaned_drug = collapse_whitespace(drug_text).rstrip(".,; ")
+    combined_for_strength = f"{cleaned_drug} {collapse_whitespace(strength_col)}".strip()
+
+    # Extract dosage form & strength from drug text or dedicated strength column
+    strength_matches = [m.group(0).strip() for m in _APPROVED_STRENGTH_RE.finditer(combined_for_strength)]
+    strength_val = collapse_whitespace(strength_col) or (", ".join(dict.fromkeys(strength_matches[:5])) if strength_matches else None)
+
+    form_match = re.search(
+        r"\b(Bulk\s+Drug|Film[\s\-]*Coated\s+Tablets?|Tablets?|Capsules?|Injection|Suspension|Solution|Syrup|Cream|Gel|Ointment|Drops|Spray|Powder|Infusion|Lotion|Shampoo|Inhaler|Patch|Spot[\s\-]*on)\b",
+        combined_for_strength,
+        flags=re.I,
+    )
+    dosage_form = form_match.group(1) if form_match else None
+
+    # Determine candidate salt parts
+    raw_parts: list[str] = []
+    explicit_fdc_hint = bool(re.search(r"\+|fixed\s+dose\s+combination|\bfdc\b|\bcombination\s+of\b", cleaned_drug, flags=re.I))
+
+    if "+" in cleaned_drug:
+        raw_parts = [p.strip() for p in cleaned_drug.split("+") if p.strip()]
+    elif re.search(r"\s+(?:&|and|with)\s+", cleaned_drug, flags=re.I):
+        # Split on & / and / with, then check whether parts represent genuinely distinct salts
+        # (NOT "Letermovir Bulk Drug & Letermovir Tablets 240mg and 480mg")
+        split_parts = [p.strip() for p in re.split(r"\s*(?:&|\band\b|\bwith\b)\s*", cleaned_drug, flags=re.I) if p.strip()]
+        raw_parts = split_parts
+    else:
+        raw_parts = [cleaned_drug]
+
+    salts: list[str] = []
+    seen_heads: set[str] = set()
+    for part in raw_parts:
+        tok = _clean_salt_token(part)
+        if not tok or len(tok) < 3:
+            continue
+        # Deduplicate same base molecule repeated as "Drug Bulk Drug & Drug Tablets"
+        lead_word = tok.split()[0].lower()
+        if lead_word in seen_heads:
+            continue
+        seen_heads.add(lead_word)
+        salts.append(tok)
+
+    # Also fallback to parse_drug_cell if cleaning yielded nothing
+    if not salts:
+        parsed_fallback = parse_drug_cell(cleaned_drug)
+        for ing in parsed_fallback.get("ingredients") or []:
+            nm = ing.get("canonical") if isinstance(ing, dict) else str(ing)
+            if nm and nm.lower() not in seen_heads:
+                seen_heads.add(nm.lower())
+                salts.append(nm)
+
+    is_fdc = len(salts) >= 2 and (explicit_fdc_hint or "+" in cleaned_drug or len(salts) >= 2)
+    # Guard: if there was NO '+' and NO explicit FDC wording, ensure the second salt isn't just a short qualifier
+    if is_fdc and not explicit_fdc_hint:
+        valid_salts = [s for s in salts if len(s) >= 4 and not re.match(r"^(?:salt|acid|base|sodium|potassium|hydrochloride|fumarate|maleate|mesylate|tosylate|sulphate|sulfate|citrate|acetate|phosphate|tartrate|monohydrate|dihydrate)$", s, flags=re.I)]
+        if len(valid_salts) < 2:
+            is_fdc = False
+            salts = valid_salts or salts[:1]
+
+    fdc_composition = " + ".join(salts) if is_fdc else None
+    ingredients = [{"canonical": s, "raw": s, "is_salt_form": False} for s in salts]
+
+    return {
+        "drug_name": cleaned_drug[:240] or (salts[0] if salts else "Approved New Drug"),
+        "ingredients": ingredients,
+        "active_ingredients_text": " + ".join(salts) if salts else cleaned_drug[:180],
+        "is_fdc": is_fdc,
+        "fdc_composition": fdc_composition,
+        "strength": strength_val[:120] if strength_val else None,
+        "dosage_form": dosage_form,
+        "proposal_type": "FDC" if is_fdc else "Single Salt",
+    }
+
+
+def _is_approved_drugs_table_header(row: list[str]) -> bool:
+    cells = [collapse_whitespace(c).lower() for c in row]
+    joined = " ".join(cells)
+    if not joined or len(joined) > 180:
+        return False
+    has_name = any(k in joined for k in ("name of new drug", "name of drug", "name of the drug", "drug name", "product name"))
+    has_date_or_ind = any(k in joined for k in ("date of approval", "date of issue", "indication", "approval date", "strength"))
+    return has_name and has_date_or_ind
+
+
+def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract official CDSCO Approved New Drugs (Single Salts & FDCs) from yearly CDSCO PDF tables."""
+    raw_rows: list[dict[str, Any]] = []
+    active: dict[str, Any] | None = None
+    col_map: dict[str, int | None] = {"sno": 0, "drug": 1, "strength": None, "indication": 2, "date": 3}
+
+    for page in parsed.pages:
+        for table in page.tables:
+            if not table or len(table[0]) < 3:
+                continue
+
+            start_idx = 0
+            if _is_approved_drugs_table_header(table[0]):
+                start_idx = 1
+                hdrs = [collapse_whitespace(c).lower() for c in table[0]]
+                ncols = len(hdrs)
+                col_sno = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("s.no", "s. no", "sr.", "sl.", "sno"))), 0)
+                col_drug = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("name of", "drug", "product"))), 1)
+                col_str = next((i for i, h in enumerate(hdrs) if "strength" in h or "dosage" in h), None)
+                col_ind = next((i for i, h in enumerate(hdrs) if "indication" in h or "category" in h or "use" in h), None)
+                col_date = next((i for i, h in enumerate(hdrs) if "date" in h or "issue" in h or "approv" in h), ncols - 1)
+                if col_ind is None and ncols >= 4:
+                    for ci in range(ncols):
+                        if ci not in (col_sno, col_drug, col_str, col_date):
+                            col_ind = ci
+                            break
+                col_map = {"sno": col_sno, "drug": col_drug, "strength": col_str, "indication": col_ind, "date": col_date}
+
+            for row in table[start_idx:]:
+                if _is_approved_drugs_table_header(row):
+                    continue
+                def _g(idx: int | None) -> str:
+                    if idx is None or idx >= len(row):
+                        return ""
+                    return collapse_whitespace(row[idx])
+
+                sno = _g(col_map["sno"])
+                drug_txt = _g(col_map["drug"])
+                str_txt = _g(col_map["strength"])
+                ind_txt = _g(col_map["indication"])
+                date_txt = _g(col_map["date"])
+
+                if not any((sno, drug_txt, str_txt, ind_txt, date_txt)):
+                    continue
+
+                # Skip page header/title rows embedded inside table
+                if not sno and re.match(r"^list\s+of\s+(?:new\s+)?drugs?\s+approved", drug_txt, flags=re.I):
+                    continue
+
+                is_new_row = bool(re.match(r"^\d{1,4}\.?$", sno)) or (bool(drug_txt) and bool(date_txt))
+                if not is_new_row and active is not None:
+                    # Continuation row across line/page break
+                    if drug_txt:
+                        active["drug_txt"] = f"{active['drug_txt']} {drug_txt}".strip()
+                    if str_txt:
+                        active["str_txt"] = f"{active['str_txt']} {str_txt}".strip()
+                    if ind_txt:
+                        active["ind_txt"] = f"{active['ind_txt']} {ind_txt}".strip()
+                    if date_txt and not active["date_txt"]:
+                        active["date_txt"] = date_txt
+                    continue
+
+                if not drug_txt:
+                    continue
+
+                active = {
+                    "sno": sno.rstrip(".") or str(len(raw_rows) + 1),
+                    "drug_txt": drug_txt,
+                    "str_txt": str_txt,
+                    "ind_txt": ind_txt,
+                    "date_txt": date_txt,
+                    "page": page.page_number,
+                }
+                raw_rows.append(active)
+
+    decisions: list[dict[str, Any]] = []
+    # Infer fallback year from document title if a row date is missing
+    year_m = re.search(r"\b(19\d{2}|20\d{2})\b", meta.get("title") or "")
+    fallback_date = meta.get("meeting_date") or (f"{year_m.group(1)}-01-01" if year_m else None)
+
+    for idx, item in enumerate(raw_rows, start=1):
+        parsed_drug = _parse_approved_salt_and_fdc(item["drug_txt"], item["str_txt"])
+        approval_date = parse_date_to_iso(item["date_txt"]) or fallback_date
+        indication = item["ind_txt"] or "Approved by CDSCO New Drugs Division."
+        drug_kind = "FDC" if parsed_drug["is_fdc"] else "Single Salt"
+        exact_rec = f"Official CDSCO New Drug Approval ({drug_kind}). Indication: {indication}"
+        if item["date_txt"]:
+            exact_rec += f" Date of Approval: {item['date_txt']}."
+
+        dec: dict[str, Any] = {
+            "committee_code": "APPROVED_DRUGS",
+            "committee_name": "CDSCO Approved New Drugs",
+            "subdivision_name": drug_kind,
+            "meeting_date": approval_date,
+            "publication_date": meta.get("publication_date"),
+            "meeting_number": None,
+            "meeting_title": meta.get("title"),
+            "agenda_number": item["sno"] or str(idx),
+            "cdsco_division": "New Drugs Division",
+            "application_number": None,
+            "drug_name": parsed_drug["drug_name"],
+            "ingredients": parsed_drug["ingredients"],
+            "active_ingredients_text": parsed_drug["active_ingredients_text"],
+            "fdc_composition": parsed_drug["fdc_composition"],
+            "is_fdc": parsed_drug["is_fdc"],
+            "brand_name": None,
+            "manufacturer_name": None,
+            "manufacturer_canonical": None,
+            "manufacturer_location": None,
+            "strength": parsed_drug["strength"],
+            "dosage_form": parsed_drug["dosage_form"],
+            "route": None,
+            "proposal_type": drug_kind,
+            "proposal_description": item["drug_txt"],
+            "recommendation_summary": indication[:320],
+            "exact_recommendation": exact_rec,
+            "decision_classification": "Approval Recommended",
+            "conditions": None,
+            "final_regulatory_action": f"Officially Approved by CDSCO ({drug_kind})",
+            "verified_regulatory_status": "Officially Approved by CDSCO (New Drugs Division)",
+            "verification_status": "Verified",
+            "supporting_evidence": meta.get("title"),
+            "historical_references": [],
+            "original_pdf_url": meta.get("source_url"),
+            "source_page_number": item["page"],
+            "source_raw_text": f"{item['sno']} | {item['drug_txt']} | {item['ind_txt']} | {item['date_txt']}",
+            "extraction_confidence": "High",
+            "confidence_score": 0.95,
+            "confidence_flags": [],
+        }
+        decisions.append(dec)
+
+    return decisions
+
+
 def extract_decisions_from_pdf(
     pdf_path: Path | str,
     hints: dict[str, Any] | None = None,
@@ -575,10 +836,21 @@ def extract_decisions_from_pdf(
     meta = detect_document_metadata(parsed, hints=hints)
 
     # Strategy selection:
-    # 1. DTAB/DCC agenda-wise minutes if AGENDA NO. markers present
+    # 0. Official CDSCO Approved New Drugs yearly lists (Single Salts & FDCs)
     decisions: list[dict[str, Any]] = []
-    if meta["committee_code"] in ("DTAB", "DCC") or re.search(
-        r"^\s*(?:ADDITIONAL\s+)?AGENDA(?:\s+ITEM)?\s*(?:NO\.?\s*)?\d", parsed.full_text, flags=re.I | re.M
+    if meta["committee_code"] == "APPROVED_DRUGS" or re.search(
+        r"list\s+of\s+(?:new\s+)?drugs?\s+approved|additional\s+approval\s+status\s+of\s+drugs",
+        f"{meta.get('title') or ''} {parsed.file_path.name}",
+        flags=re.I,
+    ):
+        decisions = _extract_approved_new_drugs_decisions(parsed, meta)
+
+    # 1. DTAB/DCC agenda-wise minutes if AGENDA NO. markers present
+    if not decisions and (
+        meta["committee_code"] in ("DTAB", "DCC")
+        or re.search(
+            r"^\s*(?:ADDITIONAL\s+)?AGENDA(?:\s+ITEM)?\s*(?:NO\.?\s*)?\d", parsed.full_text, flags=re.I | re.M
+        )
     ):
         decisions = _extract_agenda_decisions(parsed, meta)
 

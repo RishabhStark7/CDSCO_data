@@ -193,30 +193,32 @@ def export_xlsx(
 def export_approved_signals_xlsx(
     request: Request,
     signal: str = Query("all"),
+    drug_type: str = Query("all"),
     q: str = Query(""),
     committee: str | None = Query(None),
 ):
     data = list_all_approval_evidence(
-        request.app.state.db, signal_filter=signal, query=q, committee=committee, limit=5000
+        request.app.state.db, signal_filter=signal, drug_type=drug_type, query=q, committee=committee, limit=10000
     )
     wb = Workbook()
     ws = wb.active
-    ws.title = "Approved Signals"
+    ws.title = "Approved Drugs"
     headers = [
-        "Meeting Date",
-        "Committee",
-        "Subdivision",
-        "Drug / Product",
+        "Approval / Meeting Date",
+        "Source / Committee",
+        "Type (Single Salt / FDC)",
+        "Drug / Salt",
+        "Active Ingredients",
+        "Strength / Dosage",
         "Manufacturer",
         "Approval Basis",
-        "Classification",
-        "Evidence Excerpt",
-        "Exact Committee Recommendation",
+        "Evidence / Indication",
+        "Exact Record Text",
         "Original CDSCO PDF URL",
         "Page No.",
     ]
     ws.append(headers)
-    header_fill = PatternFill(start_color="FF6F61", end_color="FF6F61", fill_type="solid")
+    header_fill = PatternFill(start_color="171717", end_color="171717", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(row=1, column=col_idx)
@@ -228,11 +230,12 @@ def export_approved_signals_xlsx(
         ws.append([
             r.get("meeting_date") or "",
             r.get("committee_name") or "",
-            r.get("subdivision_name") or "",
+            sig.get("drug_type_label") or ("FDC" if r.get("is_fdc") else "Single Salt"),
             r.get("drug_name") or "",
+            r.get("active_ingredients_text") or "",
+            " ".join(x for x in (r.get("strength"), r.get("dosage_form")) if x),
             r.get("manufacturer_name") or "",
             sig.get("approval_basis") or "",
-            r.get("decision_classification") or "",
             sig.get("evidence_excerpt") or "",
             r.get("exact_recommendation") or "",
             r.get("original_pdf_url") or "",
@@ -241,7 +244,7 @@ def export_approved_signals_xlsx(
 
     for col_idx, h in enumerate(headers, start=1):
         col_letter = ws.cell(row=1, column=col_idx).column_letter
-        ws.column_dimensions[col_letter].width = 44 if h in ("Evidence Excerpt", "Exact Committee Recommendation", "Original CDSCO PDF URL") else 22
+        ws.column_dimensions[col_letter].width = 44 if h in ("Evidence / Indication", "Exact Record Text", "Original CDSCO PDF URL") else 22
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
 
@@ -252,5 +255,5 @@ def export_approved_signals_xlsx(
     return StreamingResponse(
         out,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="cdsco_approved_phase3_phase4_{stamp}.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="cdsco_approved_drugs_{stamp}.xlsx"'},
     )

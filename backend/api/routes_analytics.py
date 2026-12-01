@@ -302,16 +302,18 @@ def list_all_drugs(
 @router.get("/approvals/inferred")
 def list_inferred_approvals(
     request: Request,
-    signal: str = Query("all", description="all|phase4_pms|phase3_cleared"),
+    signal: str = Query("all", description="all|official_approved|phase4_pms|phase3_cleared"),
+    drug_type: str = Query("all", description="all|single_salt|fdc"),
     q: str = Query(""),
     committee: str | None = Query(None),
     sort: str = Query("newest"),
     limit: int = Query(500, ge=1, le=2000),
 ):
-    """List all indexed CDSCO records with Phase IV / PMS or Phase III Cleared approval evidence."""
+    """List all indexed CDSCO records with Official Approved New Drug, Phase IV/PMS, or Phase III Cleared evidence."""
     return list_all_approval_evidence(
         request.app.state.db,
         signal_filter=signal,
+        drug_type=drug_type,
         query=q,
         committee=committee,
         sort=sort,

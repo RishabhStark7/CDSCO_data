@@ -17,6 +17,7 @@ SAMPLE_PDFS_DIR = PROJECT_ROOT / "sample_pdfs"
 DEFAULT_GITHUB_REPO = os.environ.get("CDSCO_GITHUB_REPO", "RishabhStark7/CDSCO_data")
 DEFAULT_CDSCO_BASE_URL = "https://cdsco.gov.in"
 DEFAULT_CDSCO_COMMITTEES_URL = "https://cdsco.gov.in/opencms/opencms/en/Committees/"
+DEFAULT_CDSCO_APPROVED_DRUGS_URL = "https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/"
 
 # Default local Ollama settings
 DEFAULT_OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -89,6 +90,12 @@ CORE_COMMITTEES: list[dict[str, str]] = [
         "name": "New Drug Advisory Committee (NDAC)",
         "url_path": "/opencms/opencms/en/Committees/NDAC/",
         "description": "Historical New Drug Advisory Committee (predecessor to SEC).",
+    },
+    {
+        "code": "APPROVED_DRUGS",
+        "name": "CDSCO Approved New Drugs",
+        "url_path": "/opencms/opencms/en/Approval_new/Approved-New-Drugs/",
+        "description": "Official CDSCO New Drugs Division yearly lists of approved single salts and fixed-dose combinations (FDCs).",
     },
 ]
 

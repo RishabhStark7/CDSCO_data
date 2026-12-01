@@ -68,7 +68,13 @@ def clean_pdf_text(text: str | None) -> str:
     """Fix common PDF text artifacts (replacement chars, soft hyphens, broken line hyphens)."""
     if not text:
         return ""
-    s = text.replace("\ufffd", "-").replace("\u00ad", "").replace("\xa0", " ")
+    s = (
+        text.replace("\ufffd", "-")
+        .replace("\u00ad", "")
+        .replace("\xa0", " ")
+        .replace("\uf0b7", "• ")
+        .replace("\uf0a7", "• ")
+    )
     # Rejoin hyphenated line breaks like "R-\nDNA" or "Single-\nArm"
     s = re.sub(r"-\s*\n\s*", "-", s)
     # Fix broken mid-word wraps like "Biopharmaceutica\nls"
@@ -86,11 +92,11 @@ def parse_date_to_iso(text: str | None) -> str | None:
         return None
     s = clean_pdf_text(text).strip()
 
-    # DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY
-    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b", s)
+    # DD.MM.YYYY or DD/MM/YYYY or DD-MM-YYYY (also tolerate space before year like "19-01 2024")
+    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./\-\s]+(\d{4})\b", s)
     if m:
         day, mon, yr = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 1 <= mon <= 12 and 1 <= day <= 31 and 1990 <= yr <= 2099:
+        if 1 <= mon <= 12 and 1 <= day <= 31 and 1950 <= yr <= 2099:
             try:
                 return datetime(yr, mon, day).strftime("%Y-%m-%d")
             except ValueError:
@@ -100,6 +106,18 @@ def parse_date_to_iso(text: str | None) -> str | None:
     m = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", s)
     if m:
         return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+
+    # YYYY-Mon-DD (e.g. "2026-Mar-12")
+    m = re.search(r"\b(\d{4})[\s\-]+([A-Za-z]{3,9})[\s\-]+(\d{1,2})\b", s, flags=re.I)
+    if m:
+        yr = int(m.group(1))
+        mon = MONTH_MAP.get(m.group(2).lower())
+        day = int(m.group(3))
+        if mon and 1 <= day <= 31 and 1950 <= yr <= 2099:
+            try:
+                return datetime(yr, mon, day).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
 
     # 27th Aug 2026, 20-Nov-2026, 14 May 2026
     m = re.search(
@@ -111,7 +129,7 @@ def parse_date_to_iso(text: str | None) -> str | None:
         day = int(m.group(1))
         mon = MONTH_MAP.get(m.group(2).lower())
         yr = int(m.group(3))
-        if mon and 1 <= day <= 31 and 1990 <= yr <= 2099:
+        if mon and 1 <= day <= 31 and 1950 <= yr <= 2099:
             try:
                 return datetime(yr, mon, day).strftime("%Y-%m-%d")
             except ValueError:

@@ -28,10 +28,14 @@ window.OverviewView = (() => {
   function approvalBasisShort(sig) {
     if (!sig) return "";
     const b = sig.approval_basis || "";
-    if (b.includes("Phase III") && b.includes("Phase IV")) return "Phase III and IV";
-    if (b.includes("Phase IV") || b.includes("PMS")) return "Phase IV / PMS";
-    if (b.includes("Phase III")) return "Phase III cleared";
-    return "";
+    const kind = sig.drug_type_label ? (sig.drug_type_label === "FDC" ? "FDC" : "Single salt") : "";
+    if (sig.is_official_approved || b.includes("Official CDSCO")) {
+      return kind ? `${kind} · Official CDSCO list` : "Official CDSCO list";
+    }
+    if (b.includes("Phase III") && b.includes("Phase IV")) return kind ? `${kind} · Phase III and IV` : "Phase III and IV";
+    if (b.includes("Phase IV") || b.includes("PMS")) return kind ? `${kind} · Phase IV / PMS` : "Phase IV / PMS";
+    if (b.includes("Phase III")) return kind ? `${kind} · Phase III cleared` : "Phase III cleared";
+    return kind;
   }
 
   function displayDrugAndMfr(r) {

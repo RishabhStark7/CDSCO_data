@@ -147,3 +147,27 @@ def test_phase4_pms_and_phase3_cleared_approval_intelligence(temp_db: DatabaseMa
     r_list = bot.ask("List all drugs approved for Phase 4 PMS or Phase 3 cleared")
     assert r_list["records_found"] == 2
 
+
+def test_approved_new_drugs_single_salt_vs_fdc_parsing():
+    """Verify official CDSCO Approved New Drugs salt parser distinguishes Single Salts vs FDCs accurately."""
+    from scraper.extraction import _parse_approved_salt_and_fdc
+
+    # Single salt with repeated Bulk Drug & Tablets wording -> MUST be Single Salt, NOT FDC!
+    s1 = _parse_approved_salt_and_fdc("Letermovir Bulk Drug & Letermovir Tablets 240mg and 480 mg")
+    assert s1["is_fdc"] is False
+    assert s1["proposal_type"] == "Single Salt"
+    assert len(s1["ingredients"]) == 1
+    assert s1["ingredients"][0]["canonical"].lower() == "letermovir"
+
+    # Single salt with salt form + formulation -> MUST be Single Salt!
+    s2 = _parse_approved_salt_and_fdc("Vonoprazan fumarate Bulk drug & Vonoprazan tablets 10mg/20mg")
+    assert s2["is_fdc"] is False
+    assert s2["proposal_type"] == "Single Salt"
+
+    # True FDC with '+' -> MUST be FDC with 2 ingredients!
+    f1 = _parse_approved_salt_and_fdc("Netupitant 300 mg + Palonosetron 0.5 mg Capsule")
+    assert f1["is_fdc"] is True
+    assert f1["proposal_type"] == "FDC"
+    assert len(f1["ingredients"]) == 2
+    assert "Netupitant" in f1["fdc_composition"] and "Palonosetron" in f1["fdc_composition"]
+
