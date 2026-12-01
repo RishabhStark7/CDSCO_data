@@ -12,7 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.config import SAMPLE_PDFS_DIR, get_pdf_dir
+from backend.config import (
+    DEFAULT_CDSCO_APPROVED_DRUGS_URL,
+    SAMPLE_PDFS_DIR,
+    get_pdf_dir,
+)
 from backend.database.db import DatabaseManager
 from backend.database.repository import RegulatoryRepository
 from backend.sync.manager import SyncManager
@@ -137,6 +141,39 @@ class UpdateWorker:
             ).fetchone()
             bf_done = (bf_row["value"].lower() == "true") if bf_row else False
 
+            # Separate counters for official CDSCO Approved New Drugs (Single Salts & FDCs)
+            ad_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN d.processing_status = 'extracted' THEN 1 ELSE 0 END) AS extracted,
+                       SUM(CASE WHEN d.processing_status = 'discovered' THEN 1 ELSE 0 END) AS pending,
+                       SUM(CASE WHEN d.processing_status = 'failed' THEN 1 ELSE 0 END) AS failed
+                FROM documents d
+                JOIN committees c ON c.id = d.committee_id
+                WHERE c.code = 'APPROVED_DRUGS'
+                """
+            ).fetchone()
+            ad_dec = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN dec.is_fdc = 0 THEN 1 ELSE 0 END) AS single_salts,
+                       SUM(CASE WHEN dec.is_fdc = 1 THEN 1 ELSE 0 END) AS fdcs
+                FROM decisions dec
+                JOIN committees c ON c.id = dec.committee_id
+                WHERE c.code = 'APPROVED_DRUGS'
+                """
+            ).fetchone()
+
+        ad_total = int(ad_row["total"] or 0) if ad_row else 0
+        ad_extracted = int(ad_row["extracted"] or 0) if ad_row else 0
+        ad_pending = int(ad_row["pending"] or 0) if ad_row else 0
+        ad_failed = int(ad_row["failed"] or 0) if ad_row else 0
+        ad_pct = round((ad_extracted / ad_total) * 100.0, 1) if ad_total > 0 else 0.0
+
+        cm_total = max(0, int(total) - ad_total)
+        cm_extracted = max(0, int(extracted) - ad_extracted)
+        cm_pct = round((cm_extracted / cm_total) * 100.0, 1) if cm_total > 0 else 0.0
+
         pct = round((extracted / total) * 100.0, 1) if total > 0 else 0.0
         counts = {
             "initial_backfill_completed": bf_done,
@@ -145,6 +182,23 @@ class UpdateWorker:
             "total_failed": int(failed),
             "remaining_to_download": int(discovered_pending),
             "progress_percent": pct,
+            "committee_minutes_archive": {
+                "total_discovered": cm_total,
+                "total_extracted": cm_extracted,
+                "remaining": max(0, int(discovered_pending) - ad_pending),
+                "progress_percent": cm_pct,
+            },
+            "approved_drugs_archive": {
+                "total_discovered": ad_total,
+                "total_extracted": ad_extracted,
+                "remaining": ad_pending,
+                "total_failed": ad_failed,
+                "progress_percent": ad_pct,
+                "total_records": int(ad_dec["total"] or 0) if ad_dec else 0,
+                "single_salts": int(ad_dec["single_salts"] or 0) if ad_dec else 0,
+                "fdcs": int(ad_dec["fdcs"] or 0) if ad_dec else 0,
+                "source_url": DEFAULT_CDSCO_APPROVED_DRUGS_URL,
+            },
         }
         self._set_state(**counts)
         return counts
@@ -194,7 +248,8 @@ class UpdateWorker:
             doc_id, doc_uid, _ = self.repo.upsert_document(conn, doc_meta)
             for dec in extracted["decisions"]:
                 dec["data_layer"] = data_layer
-                dec["verification_status"] = verification_status
+                if not dec.get("verification_status"):
+                    dec["verification_status"] = verification_status
                 _, _, is_new = self.repo.upsert_decision(conn, doc_id, doc_uid, dec)
                 if is_new:
                     added += 1
@@ -803,12 +858,19 @@ class UpdateWorker:
 
             for doc in discovery.documents:
                 existing = conn.execute(
-                    "SELECT id, processing_status, local_pdf_path FROM documents WHERE source_url = ?",
+                    "SELECT id, processing_status, local_pdf_path, publication_date FROM documents WHERE source_url = ?",
                     (doc.source_url,),
                 ).fetchone()
 
-                # ZERO REPEATED DOWNLOADS: if already extracted in local DB, skip completely!
-                if existing and existing["processing_status"] == "extracted":
+                # ZERO REPEATED DOWNLOADS: skip if already extracted (unless an Approved New Drugs yearly PDF has a newer CDSCO release date)
+                pub_updated = bool(
+                    existing
+                    and doc.committee_code == "APPROVED_DRUGS"
+                    and doc.publication_date
+                    and existing["publication_date"]
+                    and doc.publication_date > existing["publication_date"]
+                )
+                if existing and existing["processing_status"] == "extracted" and not pub_updated:
                     skipped_already_extracted += 1
                     continue
 

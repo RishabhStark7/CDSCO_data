@@ -1,4 +1,4 @@
-/* Sync and Settings — Quiet Graphite Archive Controls & Preferences */
+/* Sync and Settings — Local Archive (Committee Minutes + Approved New Drugs) & Preferences */
 
 window.UpdatesView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -14,9 +14,20 @@ window.UpdatesView = (() => {
 
     const p = settingsData.preferences || {};
     const d = settingsData.diagnostics || {};
+    const ad = updStatus.approved_drugs_archive || {
+      total_discovered: 0,
+      total_extracted: 0,
+      remaining: 0,
+      progress_percent: 0,
+      total_records: 0,
+      single_salts: 0,
+      fdcs: 0,
+      source_url: "https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/",
+    };
 
     container.innerHTML = `
       <div class="stack">
+        <!-- Local Archive (Committee Minutes + Approved New Drugs Salt/FDC Processing) -->
         <div class="card">
           <div class="section-head" style="margin-bottom:12px;">
             <h2 class="section-title">Local archive</h2>
@@ -37,11 +48,37 @@ window.UpdatesView = (() => {
                 ? `<button class="btn btn-outline btn-sm" id="pauseUpdateBtn">Pause</button>`
                 : `<button class="btn btn-primary btn-sm" id="extractAllRemainingBtn">${updStatus.initial_backfill_completed ? "Check new PDFs" : "Resume download"}</button>`
             }
-            <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Sync now</button>
+            <button class="btn btn-outline btn-sm" id="runFullUpdateBtn">Sync all sources</button>
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("xlsx", {})}">Export Excel</a>
             <a class="btn btn-outline btn-sm" href="${CDSCOApi.exportUrl("csv", {})}">Export CSV</a>
           </div>
-          <div id="updateActionFeedback" class="text-xs" style="margin-top:8px;"></div>
+
+          <!-- Dedicated Official CDSCO Approved New Drugs (Single Salts & FDCs) Processing Section -->
+          <div style="margin-top:20px;padding-top:20px;border-top:1px solid var(--hairline);">
+            <div class="section-head" style="margin-bottom:8px;">
+              <div>
+                <div style="font-size:14px;font-weight:500;color:var(--text-primary);">Approved new drugs (salts and FDCs)</div>
+                <div id="adLiveMeta" class="text-xs muted tabular" style="margin-top:2px;">
+                  ${ad.total_records.toLocaleString()} records &middot; ${ad.single_salts.toLocaleString()} single salts &middot; ${ad.fdcs.toLocaleString()} FDCs
+                </div>
+              </div>
+              <span id="adLiveCounts" class="mono muted">
+                ${ad.total_extracted.toLocaleString()} / ${ad.total_discovered.toLocaleString()} PDFs
+              </span>
+            </div>
+
+            <div class="progress-well" style="margin-bottom:12px;">
+              <div id="adProgressBar" class="progress-fill" style="width:${Math.min(100, ad.progress_percent || 0)}%;background:var(--sem-positive);"></div>
+            </div>
+
+            <div class="row-wrap" style="gap:8px;">
+              <button class="btn btn-outline btn-sm" id="syncApprovedDrugsBtn">Sync approved drugs</button>
+              <a class="btn btn-outline btn-sm" href="/api/export/approved/xlsx?signal=official_approved">Export approved Excel</a>
+              <a class="btn btn-ghost btn-sm" href="${esc(ad.source_url)}" target="_blank" rel="noopener noreferrer">CDSCO source page</a>
+            </div>
+          </div>
+
+          <div id="updateActionFeedback" class="text-xs" style="margin-top:12px;"></div>
         </div>
 
         <div class="card">
@@ -169,6 +206,13 @@ window.UpdatesView = (() => {
     document.getElementById("runFullUpdateBtn").addEventListener("click", (e) =>
       runBtnAction(e.currentTarget, () => CDSCOApi.triggerUpdate({ run_sync: true, run_scrape: true }))
     );
+
+    document.getElementById("syncApprovedDrugsBtn").addEventListener("click", (e) =>
+      runBtnAction(e.currentTarget, () =>
+        CDSCOApi.triggerUpdate({ run_sync: false, run_scrape: true, committee_codes: ["APPROVED_DRUGS"] })
+      )
+    );
+
     const pauseBtn = document.getElementById("pauseUpdateBtn");
     if (pauseBtn) pauseBtn.addEventListener("click", (e) => runBtnAction(e.currentTarget, () => CDSCOApi.pauseUpdate()));
 
@@ -237,10 +281,20 @@ window.UpdatesView = (() => {
     const msg = document.getElementById("updLiveMsg");
     const bar = document.getElementById("updProgressBar");
     const counts = document.getElementById("updLiveCounts");
-    if (!bar || !counts) return;
-    if (msg) msg.textContent = st.message || "";
-    bar.style.width = `${Math.min(100, st.progress_percent || 0)}%`;
-    counts.textContent = `${(st.total_extracted || 0).toLocaleString()} / ${(st.total_discovered || 0).toLocaleString()} PDFs`;
+    if (bar && counts) {
+      if (msg) msg.textContent = st.message || "";
+      bar.style.width = `${Math.min(100, st.progress_percent || 0)}%`;
+      counts.textContent = `${(st.total_extracted || 0).toLocaleString()} / ${(st.total_discovered || 0).toLocaleString()} PDFs`;
+    }
+    const ad = st.approved_drugs_archive;
+    if (ad) {
+      const adBar = document.getElementById("adProgressBar");
+      const adCounts = document.getElementById("adLiveCounts");
+      const adMeta = document.getElementById("adLiveMeta");
+      if (adBar) adBar.style.width = `${Math.min(100, ad.progress_percent || 0)}%`;
+      if (adCounts) adCounts.textContent = `${(ad.total_extracted || 0).toLocaleString()} / ${(ad.total_discovered || 0).toLocaleString()} PDFs`;
+      if (adMeta) adMeta.textContent = `${(ad.total_records || 0).toLocaleString()} records · ${(ad.single_salts || 0).toLocaleString()} single salts · ${(ad.fdcs || 0).toLocaleString()} FDCs`;
+    }
   }
 
   return { render, updateLiveBar };
