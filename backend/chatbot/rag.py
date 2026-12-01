@@ -368,7 +368,7 @@ class RegulatoryChatbot:
     def get_status(self) -> dict[str, Any]:
         return self._get_ollama_client().health()
 
-    def ask(self, question: str, confirm_normalized: bool = False) -> dict[str, Any]:
+    def ask(self, question: str, confirm_normalized: bool = False, use_llm: bool = True) -> dict[str, Any]:
         """Answer a regulatory question using deterministic retrieval + optional local LLM synthesis."""
         interp = _interpret_question(question)
         subject = interp["subject_query"]
@@ -718,15 +718,15 @@ class RegulatoryChatbot:
         # Build deterministic grounded summary (always reliable, even when Ollama is offline)
         deterministic_answer = self._format_deterministic_answer(interp, records[:8], status_info)
 
-        # Optionally enhance with local Ollama if running and model is installed
+        # Optionally enhance with local Ollama if requested, running, and responsive (strict fast fallback to local engine)
         ollama = self._get_ollama_client()
-        health = ollama.health()
+        health = ollama.health() if use_llm else {"available": False, "model_installed": False, "message": "Local engine mode."}
         llm_used = False
         final_answer = deterministic_answer
 
-        if health["available"] and health["model_installed"]:
+        if use_llm and health["available"] and health["model_installed"]:
             context_blocks = []
-            for idx, r in enumerate(records[:5], start=1):
+            for idx, r in enumerate(records[:4], start=1):
                 sig = evaluate_decision_approval_signal(r)
                 sig_label = sig.get("approval_basis") or "None"
                 context_blocks.append(
@@ -738,7 +738,7 @@ class RegulatoryChatbot:
                     f"ApprovalSignal={sig_label} | "
                     f"VerifiedStatus={r.get('verified_regulatory_status')} | "
                     f"Page={r.get('source_page_number') or 'N/A'} | "
-                    f"Recommendation: {r.get('exact_recommendation', '')[:550]}"
+                    f"Recommendation: {r.get('exact_recommendation', '')[:360]}"
                 )
             prompt = (
                 f"User Question: {question}\n"

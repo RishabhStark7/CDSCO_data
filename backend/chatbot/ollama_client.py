@@ -27,7 +27,7 @@ class OllamaClient:
         self,
         base_url: str = DEFAULT_OLLAMA_BASE_URL,
         model: str = DEFAULT_OLLAMA_MODEL,
-        timeout: float = 90.0,
+        timeout: float = 22.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -77,7 +77,8 @@ class OllamaClient:
         """Generate a response from local Ollama; returns (success, text_or_error)."""
         target_model = model or self.model
         try:
-            with httpx.Client(timeout=self.timeout) as client:
+            http_timeout = httpx.Timeout(connect=2.0, read=self.timeout, write=5.0, pool=2.0)
+            with httpx.Client(timeout=http_timeout) as client:
                 resp = client.post(
                     f"{self.base_url}/api/generate",
                     json={
@@ -87,8 +88,8 @@ class OllamaClient:
                         "stream": False,
                         "options": {
                             "temperature": 0.1,
-                            "num_ctx": 3072,
-                            "num_predict": 320,
+                            "num_ctx": 2048,
+                            "num_predict": 240,
                         },
                     },
                 )

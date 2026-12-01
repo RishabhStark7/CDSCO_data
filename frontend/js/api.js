@@ -52,8 +52,12 @@ window.CDSCOApi = (() => {
     getApprovedSignals: (params = {}) => request(`/api/approvals/inferred${qs(params)}`),
     getRestrictions: (params = {}) => request(`/api/restrictions${qs(params)}`),
     getChatStatus: () => request("/api/chat/status"),
-    askChat: (question, confirm_normalized = false) =>
-      request("/api/chat", { method: "POST", body: JSON.stringify({ question, confirm_normalized }) }),
+    askChat: (question, confirm_normalized = false, use_llm = true, signal = null) =>
+      request("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ question, confirm_normalized, use_llm }),
+        ...(signal ? { signal } : {}),
+      }),
     getUpdateStatus: () => request("/api/updates/status"),
     triggerUpdate: (payload = {}) =>
       request("/api/updates/trigger", { method: "POST", body: JSON.stringify(payload) }),

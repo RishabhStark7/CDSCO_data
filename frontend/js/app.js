@@ -299,6 +299,13 @@ window.CDSCOApp = (() => {
           if (m.role === "user") {
             return `<div class="chat-bubble user">${esc(m.text)}</div>`;
           }
+          if (m.role === "loading") {
+            return `
+              <div class="chat-bubble bot">
+                <div class="text-xs muted" style="margin-bottom:8px;">${esc(m.text || "Checking CDSCO archive...")}</div>
+                <button class="btn btn-outline btn-xs" data-dr-skip-ai="${idx}">Show instant local answer</button>
+              </div>`;
+          }
           const d = m.data;
           const st = d.regulatory_status || {};
           const stCls = (st.status_category || "").toLowerCase().includes("banned") || (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
@@ -372,6 +379,12 @@ window.CDSCOApp = (() => {
           if (it) askDrawer(it.data.question, true);
         })
       );
+      msgsEl.querySelectorAll("[data-dr-skip-ai]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const it = drawerHistory[Number(b.getAttribute("data-dr-skip-ai"))];
+          if (it && it.skipFn) it.skipFn();
+        })
+      );
     }
 
     async function askDrawer(qOverride = null, confirmNorm = false) {
@@ -379,17 +392,45 @@ window.CDSCOApp = (() => {
       if (!q) return;
       inputEl.value = "";
       drawerHistory.push({ role: "user", text: q });
+      const controller = new AbortController();
+      let settled = false;
+      const fallbackToLocal = async () => {
+        if (settled) return;
+        settled = true;
+        controller.abort();
+        try {
+          const fastRes = await CDSCOApi.askChat(q, confirmNorm, false);
+          drawerHistory[loadingIdx] = { role: "bot", data: fastRes };
+        } catch (err2) {
+          drawerHistory[loadingIdx] = {
+            role: "bot",
+            data: { question: q, search_query: q, answer: `Error: ${err2.message}`, regulatory_status: { status_category: "Error" }, citations: [], records_found: 0 },
+          };
+        }
+        renderDrawerMsgs();
+      };
+      const loadingIdx = drawerHistory.push({
+        role: "loading",
+        text: "Checking CDSCO archive...",
+        skipFn: fallbackToLocal,
+      }) - 1;
       renderDrawerMsgs();
+
+      const timer = setTimeout(fallbackToLocal, 24000);
       try {
-        const res = await CDSCOApi.askChat(q, confirmNorm);
-        drawerHistory.push({ role: "bot", data: res });
-      } catch (err) {
-        drawerHistory.push({
-          role: "bot",
-          data: { question: q, answer: `Error: ${err.message}`, regulatory_status: { status_category: "Error" }, citations: [], records_found: 0 },
-        });
+        const res = await CDSCOApi.askChat(q, confirmNorm, true, controller.signal);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          drawerHistory[loadingIdx] = { role: "bot", data: res };
+          renderDrawerMsgs();
+        }
+      } catch (_) {
+        clearTimeout(timer);
+        if (!settled) {
+          await fallbackToLocal();
+        }
       }
-      renderDrawerMsgs();
     }
 
     fab.addEventListener("click", () => {
