@@ -242,3 +242,79 @@ def test_drug_search_excludes_unrelated_body_ddi_mentions(temp_db: DatabaseManag
     res = engine.search("ketoconazole", mode="auto")
     names = [r["drug_name"] for r in res["results"]]
     assert names == ["Ketoconazole 2% Cream"]
+
+
+def test_strict_fdc_matches_combikits_salt_forms_and_british_spellings(temp_db: DatabaseManager):
+    """'vonoprazan Amoxicillin' must match Combikit of Amoxycillin Trihydrate + Vonoprazan Fumarate while still rejecting partial FDCs."""
+    repo = RegulatoryRepository(temp_db)
+    with temp_db.transaction() as conn:
+        doc_id, doc_uid, _ = repo.upsert_document(
+            conn,
+            {
+                "title": "SEC Gastroenterology 2026",
+                "committee_code": "SEC",
+                "meeting_date": "2026-04-09",
+                "source_url": "https://cdsco.gov.in/test/sec_vono_amox.pdf",
+                "processing_status": "extracted",
+            },
+        )
+        # Ensure base Vonoprazan exists in ingredients table too
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-04-09",
+                "agenda_number": "1",
+                "drug_name": "Vonoprazan",
+                "ingredients": ["Vonoprazan"],
+                "exact_recommendation": "Recommended Phase IV study for Vonoprazan.",
+                "decision_classification": "Permission Recommended",
+            },
+        )
+        # Combikit using British spelling 'Amoxycillin' and salt form 'Vonoprazan Fumarate'
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-04-09",
+                "agenda_number": "2",
+                "drug_name": "Combikit of Amoxycillin Trihydrate IP Eq. to Amoxycillin + Vonoprazan Fumarate Eq. to Vonoprazan",
+                "ingredients": ["Combikit of Amoxycillin Trihydrate IP Eq. to Amoxycillin", "Vonoprazan Fumarate eq. to Vonoprazan"],
+                "exact_recommendation": "Recommended grant of permission to manufacture and market the proposed Combikit subject to Phase IV study.",
+                "decision_classification": "Permission Recommended",
+            },
+        )
+        # 3-drug superset Combikit (Clarithromycin + Amoxycillin + Vonoprazan)
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-04-09",
+                "agenda_number": "3",
+                "drug_name": "Combikit of Clarithromycin IP + Amoxycillin Trihydrate IP Eq. to Amoxycillin + Vonoprazan Fumarate Eq. to Vonoprazan",
+                "ingredients": ["Combikit of Clarithromycin IP", "Amoxycillin Trihydrate IP Eq. to Amoxycillin", "Vonoprazan Fumarate eq. to Vonoprazan"],
+                "exact_recommendation": "Recommended grant of permission to manufacture and market subject to Phase IV study.",
+                "decision_classification": "Permission Recommended",
+            },
+        )
+
+    engine = RegulatorySearchEngine(temp_db)
+    res = engine.search("vonoprazan Amoxicillin", mode="auto")
+    assert res["effective_mode"] == "strict_fdc"
+    assert res["total"] == 2
+    assert len(res["fdc_groups"]["exact"]) == 1
+    assert len(res["fdc_groups"]["superset_plus_one"]) == 1
+
+    # Single Vonoprazan alone must NOT be returned!
+    assert all("amoxycillin" in r["drug_name"].lower() for r in res["results"])
+    # Unrelated non-existent FDC must STILL return 0!
+    assert engine.search("Tadalafil + Vonoprazan", mode="auto")["total"] == 0

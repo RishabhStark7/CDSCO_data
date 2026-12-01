@@ -263,13 +263,13 @@ class RegulatorySearchEngine:
         mode: str,
     ) -> dict[str, Any]:
         """Mandatory strict FDC matching: EVERY requested ingredient MUST be present.
-        Never falls back to partial combinations.
+        Matches canonical IDs, salt forms, validated spelling synonyms (e.g. Amoxicillin/Amoxycillin),
+        and Combikit/Co-Pack product headers, while NEVER falling back to partial combinations.
         """
         requested = parsed.unique_resolved
         ing_names = [r.canonical_name for r in requested]
 
-        # If ANY requested ingredient is not in the DB at all, zero indexed FDCs can contain all of them
-        if any(r.ingredient_id is None for r in requested) or not requested:
+        if not requested:
             return self._build_response(
                 query=parsed.original_query,
                 mode=mode,
@@ -283,24 +283,102 @@ class RegulatorySearchEngine:
                 identified_ingredients=ing_names,
             )
 
-        requested_ids = {int(r.ingredient_id) for r in requested if r.ingredient_id is not None}
-        req_count = len(requested_ids)
+        req_count = len(requested)
 
-        # Find all decisions that have ALL requested ingredient IDs
-        ph = ",".join("?" for _ in requested_ids)
-        candidate_rows = conn.execute(
-            f"""
-            SELECT di.decision_id, COUNT(DISTINCT di.ingredient_id) AS matched_cnt,
-                   (SELECT COUNT(DISTINCT di2.ingredient_id) FROM decision_ingredients di2 WHERE di2.decision_id = di.decision_id) AS total_ing_cnt
-            FROM decision_ingredients di
-            WHERE di.ingredient_id IN ({ph})
-            GROUP BY di.decision_id
-            HAVING matched_cnt = ?
-            """,
-            [*requested_ids, req_count],
-        ).fetchall()
+        # Build validated term set & matching decision_id set for EACH requested ingredient,
+        # then take the STRICT intersection across all requested ingredients.
+        per_ing_decision_sets: list[set[int]] = []
+        for req in requested:
+            terms: set[str] = set()
+            base_norm = norm_text(req.canonical_name)
+            if base_norm:
+                terms.add(base_norm)
+            raw_norm = norm_text(req.raw_token)
+            if raw_norm:
+                terms.add(raw_norm)
 
-        if not candidate_rows:
+            family_ing_ids: set[int] = set()
+            if req.ingredient_id is not None:
+                iid = int(req.ingredient_id)
+                family_ing_ids.add(iid)
+                # Include validated aliases/synonyms/spellings (e.g. Amoxycillin <-> Amoxicillin, Acetaminophen <-> Paracetamol)
+                alias_rows = conn.execute(
+                    """
+                    SELECT alias_name FROM ingredient_aliases
+                    WHERE ingredient_id = ? AND is_validated = 1
+                    """,
+                    (iid,),
+                ).fetchall()
+                for ar in alias_rows:
+                    an = norm_text(ar["alias_name"])
+                    if an and len(an) >= 3:
+                        terms.add(an)
+                # Include related salt-form ingredient IDs sharing this base moiety
+                for sid in dictionary.get_related_salt_ids(iid):
+                    family_ing_ids.add(int(sid))
+
+            # Word-boundary regex for all validated terms of this ingredient
+            term_patterns = [re.compile(r"\b" + re.escape(t) + r"\b", flags=re.I) for t in terms if len(t) >= 3]
+            if not term_patterns:
+                per_ing_decision_sets.append(set())
+                continue
+
+            # Expand family_ing_ids to catch compound/salt ingredient strings in `ingredients`
+            # (e.g. "Vonoprazan Fumarate eq. to Vonoprazan", "Combikit of Amoxycillin Trihydrate IP Eq. to Amoxycillin")
+            like_clauses = " OR ".join("LOWER(canonical_name) LIKE '%' || ? || '%'" for _ in terms)
+            cand_ing_rows = conn.execute(
+                f"SELECT id, canonical_name FROM ingredients WHERE {like_clauses}",
+                list(terms),
+            ).fetchall()
+            for ir in cand_ing_rows:
+                cname = norm_text(ir["canonical_name"])
+                if any(pat.search(cname) for pat in term_patterns):
+                    family_ing_ids.add(int(ir["id"]))
+
+            matched_for_ing: set[int] = set()
+
+            # A. Decisions linked via decision_ingredients
+            if family_ing_ids:
+                ph = ",".join("?" for _ in family_ing_ids)
+                for row in conn.execute(
+                    f"SELECT DISTINCT decision_id FROM decision_ingredients WHERE ingredient_id IN ({ph})",
+                    list(family_ing_ids),
+                ).fetchall():
+                    matched_for_ing.add(int(row["decision_id"]))
+
+            # B. Decisions listing this ingredient directly in structured product fields
+            # (catches Co-Packs / Combikits whose multi-salt header wasn't split into separate ingredient rows)
+            subj_like = " OR ".join(
+                "(LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%' "
+                "OR LOWER(COALESCE(active_ingredients_text,'')) LIKE '%' || ? || '%' "
+                "OR LOWER(COALESCE(fdc_composition,'')) LIKE '%' || ? || '%' "
+                "OR LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%')"
+                for _ in terms
+            )
+            subj_params: list[str] = []
+            for t in terms:
+                subj_params.extend([t, t, t, t])
+            for row in conn.execute(
+                f"""
+                SELECT id, drug_name, active_ingredients_text, fdc_composition, proposal_description
+                FROM decisions
+                WHERE {subj_like}
+                """,
+                subj_params,
+            ).fetchall():
+                subj_text = norm_text(
+                    f"{row['drug_name'] or ''} {row['active_ingredients_text'] or ''} "
+                    f"{row['fdc_composition'] or ''} {row['proposal_description'] or ''}"
+                )
+                if any(pat.search(subj_text) for pat in term_patterns):
+                    matched_for_ing.add(int(row["id"]))
+
+            per_ing_decision_sets.append(matched_for_ing)
+
+        # STRICT INTERSECTION: decision must match ALL requested ingredients
+        strict_ids = set.intersection(*per_ing_decision_sets) if per_ing_decision_sets else set()
+
+        if not strict_ids:
             return self._build_response(
                 query=parsed.original_query,
                 mode=mode,
@@ -314,9 +392,8 @@ class RegulatorySearchEngine:
                 identified_ingredients=ing_names,
             )
 
-        extra_counts = {int(r["decision_id"]): int(r["total_ing_cnt"]) - req_count for r in candidate_rows}
         all_rows = self._query_filtered_decisions(
-            conn, filters=filters, decision_ids=list(extra_counts.keys())
+            conn, filters=filters, decision_ids=list(strict_ids)
         )
 
         exact: list[dict[str, Any]] = []
@@ -324,7 +401,12 @@ class RegulatorySearchEngine:
         superset_multi: list[dict[str, Any]] = []
 
         for row in all_rows:
-            extras = extra_counts.get(int(row["id"]), 0)
+            linked_cnt = len(row.get("ingredients") or [])
+            # For Co-Packs/Combikits where linked_cnt < req_count, inspect '+' segments in fdc_composition / drug_name
+            comp_src = row.get("fdc_composition") or row.get("active_ingredients_text") or row.get("drug_name") or ""
+            plus_cnt = len([p for p in comp_src.split("+") if p.strip()]) if "+" in comp_src else 0
+            total_ing_cnt = max(linked_cnt, plus_cnt, req_count)
+            extras = max(0, total_ing_cnt - req_count)
             row["fdc_extra_ingredient_count"] = extras
             if extras == 0:
                 row["match_category"] = "exact_fdc"
@@ -334,7 +416,7 @@ class RegulatorySearchEngine:
                 row["match_category"] = "superset_plus_one"
                 row["match_label"] = "Superset (+1 ingredient)"
                 superset_one.append(row)
-            elif extras >= 2:
+            else:
                 row["match_category"] = "superset_plus_multiple"
                 row["match_label"] = f"Superset (+{extras} ingredients)"
                 superset_multi.append(row)
