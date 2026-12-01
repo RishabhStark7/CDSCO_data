@@ -301,10 +301,10 @@ window.CDSCOApp = (() => {
           }
           const d = m.data;
           const st = d.regulatory_status || {};
-          const stCls = st.is_final_verified || st.is_inferred_approved
-            ? "positive"
-            : (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
+          const stCls = (st.status_category || "").toLowerCase().includes("banned") || (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
             ? "negative"
+            : st.is_final_verified || st.is_inferred_approved
+            ? "positive"
             : "warn";
 
           const cites = (d.citations || [])

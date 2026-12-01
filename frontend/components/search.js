@@ -113,7 +113,7 @@ window.SearchView = (() => {
       classification: state.classification,
       sort: state.sort,
       confirm_normalized: state.confirm_normalized ? "true" : "",
-      limit: 200,
+      limit: 500,
     };
 
     try {
@@ -260,6 +260,16 @@ window.SearchView = (() => {
       state.confirm_normalized = false;
       state.activeCategoryTab = "all";
       state.activeViewTab = "results";
+      if (!initialFilters) {
+        // Clear any stale collapsed filters when launching a fresh global search
+        state.mode = "auto";
+        state.committee = "";
+        state.subdivision = "";
+        state.manufacturer = "";
+        state.date_from = "";
+        state.date_to = "";
+        state.classification = "";
+      }
     }
     if (initialFilters) {
       Object.assign(state, initialFilters);

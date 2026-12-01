@@ -474,33 +474,28 @@ class RegulatorySearchEngine:
             is_synonym_query = resolved.match_type in ("synonym", "spelling", "brand", "code_name")
 
             # Fetch all decisions linked to this canonical ingredient
-            direct_ids = [
+            direct_ids_set: set[int] = {
                 int(r["decision_id"])
                 for r in conn.execute(
                     "SELECT decision_id FROM decision_ingredients WHERE ingredient_id = ?",
                     (ing_id,),
                 ).fetchall()
-            ]
-            direct_rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=direct_ids)
+            }
 
             # Related chemical forms (distinct salts / base moiety)
             related_ids = dictionary.get_related_salt_ids(ing_id)
-            related_dec_ids: list[int] = []
+            related_dec_ids_set: set[int] = set()
             if related_ids:
                 ph = ",".join("?" for _ in related_ids)
-                related_dec_ids = [
-                    int(r["decision_id"])
-                    for r in conn.execute(
-                        f"SELECT DISTINCT decision_id FROM decision_ingredients WHERE ingredient_id IN ({ph})",
-                        related_ids,
-                    ).fetchall()
-                    if int(r["decision_id"]) not in set(direct_ids)
-                ]
-            related_rows = self._query_filtered_decisions(
-                conn, filters=filters, decision_ids=related_dec_ids
-            )
+                for r in conn.execute(
+                    f"SELECT DISTINCT decision_id FROM decision_ingredients WHERE ingredient_id IN ({ph})",
+                    related_ids,
+                ).fetchall():
+                    did = int(r["decision_id"])
+                    if did not in direct_ids_set:
+                        related_dec_ids_set.add(did)
 
-            # Collect synonym/alias names for detecting synonym-explicit records
+            # Collect synonym/alias names for detecting synonym-explicit records & descriptive product matches
             alias_names = [
                 norm_text(r["alias_name"])
                 for r in conn.execute(
@@ -512,6 +507,59 @@ class RegulatorySearchEngine:
                     (ing_id,),
                 ).fetchall()
             ]
+
+            # Also include decisions whose structured product/subject fields explicitly contain this
+            # ingredient or its validated synonyms on word boundaries (e.g. 'Hepatitis A' matching
+            # 'Inactivated Hepatitis A Vaccine (Adsorbed)' or 'Hepatitis A (Live) Vaccine'), while
+            # preserving salt-form separation (related_dec_ids_set) and excluding body-only DDI mentions.
+            search_terms: list[str] = []
+            for t in [norm_text(canon_name), *alias_names]:
+                if t and len(t) >= 3 and t not in search_terms:
+                    search_terms.append(t)
+            if search_terms:
+                term_pats = [
+                    re.compile(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", flags=re.I)
+                    for t in search_terms
+                ]
+                subj_clauses = " OR ".join(
+                    "(LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(brand_name,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(active_ingredients_text,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(fdc_composition,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(application_number,'')) LIKE '%' || ? || '%' "
+                    "OR (TRIM(COALESCE(drug_name,'')) = '' AND LOWER(COALESCE(proposal_description,'')) LIKE '%' || ? || '%'))"
+                    for _ in search_terms
+                )
+                subj_params: list[str] = []
+                for t in search_terms:
+                    subj_params.extend([t, t, t, t, t, t])
+                for r in conn.execute(
+                    f"""
+                    SELECT id, drug_name, brand_name, active_ingredients_text, fdc_composition,
+                           application_number, proposal_description
+                    FROM decisions
+                    WHERE {subj_clauses}
+                    """,
+                    subj_params,
+                ).fetchall():
+                    did = int(r["id"])
+                    if did in direct_ids_set or did in related_dec_ids_set:
+                        continue
+                    subj_text = norm_text(
+                        f"{r['drug_name'] or ''} {r['brand_name'] or ''} "
+                        f"{r['active_ingredients_text'] or ''} {r['fdc_composition'] or ''} "
+                        f"{r['application_number'] or ''} "
+                        f"{'' if (r['drug_name'] or '').strip() else (r['proposal_description'] or '')}"
+                    )
+                    if any(pat.search(subj_text) for pat in term_pats):
+                        direct_ids_set.add(did)
+
+            direct_ids = list(direct_ids_set)
+            related_dec_ids = list(related_dec_ids_set)
+            direct_rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=direct_ids)
+            related_rows = self._query_filtered_decisions(
+                conn, filters=filters, decision_ids=related_dec_ids
+            )
 
             cat1_exact_single: list[dict[str, Any]] = []
             cat2_fdcs: list[dict[str, Any]] = []

@@ -27,7 +27,7 @@ def search_decisions(
     data_layer: str | None = Query(None),
     sort: str = Query("newest", description="newest|oldest"),
     confirm_normalized: bool = Query(False),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(200, ge=1, le=2000),
     offset: int = Query(0, ge=0),
 ):
     engine = RegulatorySearchEngine(request.app.state.db)

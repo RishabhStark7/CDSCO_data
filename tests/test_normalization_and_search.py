@@ -318,3 +318,75 @@ def test_strict_fdc_matches_combikits_salt_forms_and_british_spellings(temp_db: 
     assert all("amoxycillin" in r["drug_name"].lower() for r in res["results"])
     # Unrelated non-existent FDC must STILL return 0!
     assert engine.search("Tadalafil + Vonoprazan", mode="auto")["total"] == 0
+
+
+def test_single_ingredient_includes_descriptive_vaccine_and_product_names(temp_db: DatabaseManager):
+    """Searching 'Hepatitis A' must return descriptive vaccine records (Inactivated Hepatitis A Vaccine, etc.)
+    in addition to any exact 'Hepatitis A' ingredient row, without leaking unrelated body-only mentions.
+    """
+    repo = RegulatoryRepository(temp_db)
+    with temp_db.transaction() as conn:
+        doc_id, doc_uid, _ = repo.upsert_document(
+            conn,
+            {
+                "title": "SEC Vaccines Minutes",
+                "committee_code": "SEC",
+                "meeting_date": "2026-07-28",
+                "source_url": "https://cdsco.gov.in/test/hepa.pdf",
+                "processing_status": "extracted",
+            },
+        )
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "NDAC",
+                "committee_name": "New Drug Advisory Committee (NDAC)",
+                "meeting_date": "2012-03-30",
+                "agenda_number": "1",
+                "drug_name": "Hepatitis A",
+                "ingredients": ["Hepatitis A"],
+                "exact_recommendation": "Recommended Hepatitis A vaccine proposal.",
+                "decision_classification": "Approval Recommended",
+            },
+        )
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "SEC",
+                "committee_name": "Subject Expert Committee (SEC)",
+                "meeting_date": "2026-07-28",
+                "agenda_number": "2",
+                "drug_name": "Inactivated Hepatitis A Vaccine (Adsorbed)",
+                "ingredients": ["Inactivated Hepatitis A Vaccine (Adsorbed)"],
+                "exact_recommendation": "Recommended Phase II clinical trial.",
+                "decision_classification": "Clinical Trial Recommended",
+            },
+        )
+        repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "DTAB",
+                "committee_name": "Drugs Technical Advisory Board (DTAB)",
+                "meeting_date": "2017-01-03",
+                "agenda_number": "3",
+                "drug_name": "Diclofenac",
+                "ingredients": ["Diclofenac"],
+                "exact_recommendation": "Diclofenac injection pack size restriction; unrelated footnote mentioning Hepatitis A testing.",
+                "decision_classification": "Other",
+            },
+        )
+
+    engine = RegulatorySearchEngine(temp_db)
+    res = engine.search("Hepatitis A", mode="auto")
+    assert res["effective_mode"] == "single_ingredient"
+    assert res["total"] == 2
+    names = {r["drug_name"] for r in res["results"]}
+    assert "Hepatitis A" in names
+    assert "Inactivated Hepatitis A Vaccine (Adsorbed)" in names
+    assert "Diclofenac" not in names
