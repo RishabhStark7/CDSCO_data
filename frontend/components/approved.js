@@ -6,6 +6,7 @@ window.ApprovedView = (() => {
     signal: "all",
     drug_type: "all",
     q: "",
+    limit: 500,
   };
 
   async function render(container, opts = {}) {
@@ -62,7 +63,7 @@ window.ApprovedView = (() => {
           signal: state.signal,
           drug_type: state.drug_type,
           q: state.q,
-          limit: 300,
+          limit: state.limit,
         });
         metaEl.textContent = `${data.total.toLocaleString()} records (${data.single_salt_count.toLocaleString()} single salts · ${data.fdc_count.toLocaleString()} FDCs) across ${data.unique_documents.toLocaleString()} CDSCO PDFs`;
 
@@ -71,7 +72,18 @@ window.ApprovedView = (() => {
           return;
         }
 
-        gridEl.innerHTML = data.results.map((r) => OverviewView.renderDecisionCard(r)).join("");
+        const moreHtml =
+          data.total > data.results.length && state.limit < 2000
+            ? `<div style="grid-column:1/-1;text-align:center;margin-top:8px;"><button class="btn btn-outline btn-sm" id="loadMoreApprovedBtn">Load more (showing ${data.results.length.toLocaleString()} of ${data.total.toLocaleString()})</button></div>`
+            : "";
+        gridEl.innerHTML = data.results.map((r) => OverviewView.renderDecisionCard(r)).join("") + moreHtml;
+        const lmBtn = document.getElementById("loadMoreApprovedBtn");
+        if (lmBtn) {
+          lmBtn.addEventListener("click", () => {
+            state.limit = Math.min(2000, state.limit + 500);
+            load();
+          });
+        }
         gridEl.querySelectorAll("[data-open-dec]").forEach((el) => {
           el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-open-dec"))));
         });

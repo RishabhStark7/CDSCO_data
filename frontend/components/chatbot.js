@@ -6,10 +6,10 @@ window.ChatbotView = (() => {
 
   const SAMPLES = [
     "List all drugs approved for Phase 4 PMS or Phase 3 cleared",
-    "Is Vonoprazan approved?",
-    "Is tadalafil + paracetamol approved?",
-    "What did SEC recommend for Siponimod?",
-    "Which drugs were recommended for prohibition?",
+    "List drugs banned for sale under Section 26A",
+    "Show Schedule H1 and regulatory restrictions",
+    "Is Vonoprazan + Amoxicillin approved?",
+    "Is Amoxicillin + Serratiopeptidase banned?",
   ];
 
   function formatBotHtml(text) {
@@ -56,13 +56,14 @@ window.ChatbotView = (() => {
           }
           const d = m.data;
           const st = d.regulatory_status || {};
-          const stCls = st.is_final_verified || st.is_inferred_approved
-            ? "positive"
-            : (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
+          const stCls = (st.status_category || "").toLowerCase().includes("banned") || (st.status_category || "").toLowerCase().includes("prohibition") || (st.status_category || "").toLowerCase().includes("not recommended")
             ? "negative"
+            : st.is_final_verified || st.is_inferred_approved
+            ? "positive"
             : "warn";
 
           let extraHtml = "";
+          const searchQ = (d.search_query || d.question || "").trim();
           if (d.requires_confirmation) {
             extraHtml += `
               <div style="margin-top:12px;">
@@ -76,7 +77,10 @@ window.ChatbotView = (() => {
           if (d.citations && d.citations.length) {
             extraHtml += `
               <div class="chat-citations">
-                <div class="field-label">Sources</div>
+                <div class="row-wrap" style="justify-content:space-between;margin-bottom:6px;">
+                  <div class="field-label" style="margin:0;">Sources (${d.citations.length}${d.records_found > d.citations.length ? ` of ${d.records_found.toLocaleString()}` : ""})</div>
+                  ${searchQ ? `<button class="btn btn-outline btn-xs" data-chat-search="${esc(searchQ)}">View all ${d.records_found.toLocaleString()} in Search</button>` : ""}
+                </div>
                 ${d.citations
                   .map(
                     (c) => `
@@ -96,7 +100,11 @@ window.ChatbotView = (() => {
           }
 
           if (d.records_found === 0 && d.external_search) {
-            extraHtml += `<div style="margin-top:12px;">${SearchView.renderExternalSearchBlock(d.external_search, true)}</div>`;
+            extraHtml += `
+              <div style="margin-top:12px;">
+                ${searchQ ? `<div style="margin-bottom:8px;"><button class="btn btn-outline btn-sm" data-chat-search="${esc(searchQ)}">Open in Search</button></div>` : ""}
+                ${SearchView.renderExternalSearchBlock(d.external_search, true)}
+              </div>`;
           }
 
           return `
@@ -114,6 +122,9 @@ window.ChatbotView = (() => {
       msgBox.scrollTop = msgBox.scrollHeight;
       msgBox.querySelectorAll("[data-open-dec]").forEach((btn) => {
         btn.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(btn.getAttribute("data-open-dec"))));
+      });
+      msgBox.querySelectorAll("[data-chat-search]").forEach((btn) => {
+        btn.addEventListener("click", () => window.CDSCOApp.navigate("search", { query: btn.getAttribute("data-chat-search") || "" }));
       });
       msgBox.querySelectorAll("[data-confirm-idx]").forEach((btn) => {
         btn.addEventListener("click", () => {

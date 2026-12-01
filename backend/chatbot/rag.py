@@ -147,6 +147,23 @@ def _interpret_question(question: str) -> dict[str, Any]:
     if intent == "prohibition_list" and (not subject or subject.lower() in ("prohibition", "drugs", "drug")):
         subject = ""
 
+    # Clean fallback subject when conversational phrasing missed regex patterns
+    # (e.g. "Hepatitis A?", "tell me about Hepatitis A vaccine", "vonoprazan amox status")
+    if not subject and intent not in ("approved_list", "banned_list", "restrictions_list", "prohibition_list"):
+        cleaned_fb = re.sub(
+            r"\b(?:is|are|was|were|has|have|had|can|could|does|do|did|what|which|who|when|where|tell|me|about|"
+            r"show|check|find|search|give|please|status|approval|approved|banned|ban|prohibited|prohibition|"
+            r"restricted|restriction|restrictions|rejected|recommended|recommendation|recommendations|latest|"
+            r"recent|history|timeline|cdsco|india|in|for|of|the|any|all|drug|drugs|medicine|medicines|"
+            r"committee|sec|dtab|dcc|ndac|ever|been|this|that|there|on|with)\b",
+            " ",
+            q,
+            flags=re.I,
+        )
+        cleaned_fb = " ".join(cleaned_fb.split()).strip(" ?.,'\"-:;")
+        if cleaned_fb and len(cleaned_fb) >= 2:
+            subject = cleaned_fb
+
     return {
         "original_question": q,
         "intent": intent,
@@ -525,14 +542,15 @@ class RegulatoryChatbot:
             }
 
         # Step 1: Deterministic retrieval via RegulatorySearchEngine (NEVER bypasses strict FDC!)
+        effective_query = subject
         search_res = self.search_engine.search(
-            query=subject,
+            query=effective_query,
             mode="auto",
             committee=interp["committee"],
             classification=interp["classification_filter"],
             sort="newest",
             confirm_normalized=confirm_normalized,
-            limit=25,
+            limit=50,
         )
 
         # Handle confirmation required (duplicates / ambiguous query)
@@ -541,6 +559,7 @@ class RegulatoryChatbot:
                 "question": question,
                 "answer": search_res["message"],
                 "interpretation": interp,
+                "search_query": effective_query,
                 "regulatory_status": {
                     "status_category": "Confirmation required",
                     "summary": search_res["message"],
@@ -557,6 +576,70 @@ class RegulatoryChatbot:
             }
 
         records: list[dict[str, Any]] = search_res.get("results") or []
+        total_matched = int(search_res.get("total") or len(records))
+        search_fallback_used = False
+
+        # Step 1b: Safe search fallback when primary retrieval returned 0 records.
+        # CRITICAL SAFEGUARD: NEVER bypass strict FDC exclusion when query resolved to a multi-ingredient strict FDC!
+        is_strict_fdc_zero = search_res.get("effective_mode") == "strict_fdc" and total_matched == 0
+        if not records and not is_strict_fdc_zero:
+            # Fallback A: retry without committee/classification filter if one narrowed results to 0
+            if (interp["committee"] or interp["classification_filter"]) and effective_query:
+                fb_res = self.search_engine.search(
+                    query=effective_query,
+                    mode="auto",
+                    sort="newest",
+                    confirm_normalized=confirm_normalized,
+                    limit=50,
+                )
+                if fb_res.get("results"):
+                    search_res = fb_res
+                    records = fb_res["results"]
+                    total_matched = int(fb_res.get("total") or len(records))
+                    search_fallback_used = True
+
+            # Fallback B: strip question/status filler words from raw question and run auto + full_text search
+            if not records:
+                cleaned_q = re.sub(
+                    r"\b(?:is|are|was|were|has|have|can|does|do|what|which|tell|me|about|show|check|find|search|"
+                    r"status|approval|approved|banned|ban|prohibited|prohibition|restricted|restrictions|rejected|"
+                    r"recommended|latest|recent|cdsco|india|in|for|of|the|any|all|drug|drugs|medicine|sec|dtab|dcc|ndac)\b",
+                    " ",
+                    question,
+                    flags=re.I,
+                )
+                cleaned_q = " ".join(cleaned_q.split()).strip(" ?.,'\"-:;")
+                if cleaned_q and cleaned_q.lower() != (effective_query or "").lower():
+                    fb_auto = self.search_engine.search(
+                        query=cleaned_q,
+                        mode="auto",
+                        sort="newest",
+                        confirm_normalized=confirm_normalized,
+                        limit=50,
+                    )
+                    if fb_auto.get("effective_mode") != "strict_fdc" or fb_auto.get("results"):
+                        if fb_auto.get("results"):
+                            search_res = fb_auto
+                            records = fb_auto["results"]
+                            total_matched = int(fb_auto.get("total") or len(records))
+                            effective_query = cleaned_q
+                            search_fallback_used = True
+
+                # Fallback C: full-text fallback on cleaned query (only for non-strict-FDC queries)
+                if not records and (cleaned_q or effective_query):
+                    ft_q = cleaned_q or effective_query
+                    ft_res = self.search_engine.search(
+                        query=ft_q,
+                        mode="full_text",
+                        sort="newest",
+                        limit=50,
+                    )
+                    if ft_res.get("results"):
+                        search_res = ft_res
+                        records = ft_res["results"]
+                        total_matched = int(ft_res.get("total") or len(records))
+                        effective_query = ft_q
+                        search_fallback_used = True
 
         # Refine for specific intents
         if interp["fdc_only"] and records:
@@ -596,6 +679,8 @@ class RegulatoryChatbot:
                 "question": question,
                 "answer": no_res_answer,
                 "interpretation": interp,
+                "search_query": effective_query or question,
+                "search_fallback_used": search_fallback_used,
                 "regulatory_status": {
                     "status_category": "Final status unknown",
                     "summary": "No matching records found in the currently indexed database.",
@@ -627,7 +712,7 @@ class RegulatoryChatbot:
                 "source_page_number": r.get("source_page_number"),
                 "match_label": r.get("match_label"),
             }
-            for r in records[:10]
+            for r in records[:25]
         ]
 
         # Build deterministic grounded summary (always reliable, even when Ollama is offline)
@@ -676,9 +761,11 @@ class RegulatoryChatbot:
             "question": question,
             "answer": final_answer,
             "interpretation": interp,
+            "search_query": effective_query or question,
+            "search_fallback_used": search_fallback_used,
             "regulatory_status": status_info,
             "citations": citations,
-            "records_found": len(records),
+            "records_found": max(total_matched, len(records)),
             "requires_confirmation": False,
             "external_search": ext_links,
             "llm_used": llm_used,

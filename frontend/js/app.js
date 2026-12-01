@@ -307,25 +307,37 @@ window.CDSCOApp = (() => {
             ? "positive"
             : "warn";
 
-          const cites = (d.citations || [])
-            .slice(0, 4)
-            .map(
-              (c) => `
+          const allCites = d.citations || [];
+          const renderCiteRow = (c) => `
               <div class="row-wrap" style="justify-content:space-between;background:var(--bg-card);padding:6px 10px;border-radius:6px;border:1px solid var(--hairline);font-size:12px;margin-top:6px;">
-                <span><span style="font-weight:500;">${esc(c.drug_name || "Record")}</span> <span class="mono muted">${esc(c.meeting_date || "—")}</span></span>
+                <span style="min-width:0;flex:1;"><span style="font-weight:500;">${esc(c.drug_name || "Record")}</span> <span class="mono muted">${esc(c.meeting_date || "—")}</span></span>
                 <span class="row-wrap" style="gap:4px;">
                   <button class="btn btn-outline btn-xs" data-dr-dec="${c.decision_id}">Details</button>
                   ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
                 </span>
+              </div>`;
+          const headCites = allCites.slice(0, 4).map(renderCiteRow).join("");
+          const extraCites = allCites.length > 4
+            ? `<details style="margin-top:6px;"><summary class="text-xs muted" style="cursor:pointer;">Show ${allCites.length - 4} more sources</summary>${allCites.slice(4).map(renderCiteRow).join("")}</details>`
+            : "";
+          const searchQ = (d.search_query || d.question || "").trim();
+          const searchFallbackHtml = searchQ
+            ? `<div class="row-wrap" style="margin-top:8px;gap:8px;">
+                <button class="btn btn-outline btn-xs" data-dr-search="${esc(searchQ)}">${
+                  d.records_found > 0
+                    ? `View all ${d.records_found.toLocaleString()} in Search`
+                    : "Search local archive"
+                }</button>
               </div>`
-            )
-            .join("");
+            : "";
+          const cites = headCites + extraCites;
 
           let extHtml = "";
           if (d.records_found === 0 && d.external_search) {
             extHtml = `
               <div class="row-wrap" style="margin-top:8px;gap:8px;">
-                <a class="btn btn-primary btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(d.external_search.google_search.url)}">Google</a>
+                <button class="btn btn-primary btn-xs" data-dr-search="${esc(searchQ)}">Search archive</button>
+                <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(d.external_search.google_search.url)}">Google</a>
                 <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(d.external_search.cdsco_search.url)}">CDSCO</a>
               </div>`;
           }
@@ -337,7 +349,7 @@ window.CDSCOApp = (() => {
             <div class="chat-bubble bot">
               <div style="margin-bottom:6px;"><span class="status-tag ${stCls}">${esc(st.is_inferred_approved ? "Approved" : (st.status_category || "Status"))}</span></div>
               <div class="secondary">${fmt(d.answer)}</div>
-              ${confBtn}${cites}${extHtml}
+              ${confBtn}${cites}${d.records_found > 0 ? searchFallbackHtml : extHtml}
             </div>`;
         })
         .join("");
@@ -345,6 +357,14 @@ window.CDSCOApp = (() => {
       msgsEl.scrollTop = msgsEl.scrollHeight;
       msgsEl.querySelectorAll("[data-dr-dec]").forEach((b) =>
         b.addEventListener("click", () => openDecisionModal(Number(b.getAttribute("data-dr-dec"))))
+      );
+      msgsEl.querySelectorAll("[data-dr-search]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const sq = b.getAttribute("data-dr-search") || "";
+          drawer.classList.add("hidden");
+          fab.classList.remove("hidden");
+          navigate("search", { query: sq });
+        })
       );
       msgsEl.querySelectorAll("[data-dr-conf]").forEach((b) =>
         b.addEventListener("click", () => {

@@ -655,6 +655,41 @@ class RegulatorySearchEngine:
             ).fetchall()
         ]
 
+        # If exact phrase substring had 0 subject matches and query has multiple words,
+        # try token-AND matching across structured product fields (e.g. 'hepatitis a vaccine'
+        # matching 'Inactivated Hepatitis A (Live) Vaccine') before falling back to full-text.
+        if not primary_ids and " " in q_norm:
+            stop_words = {"the", "of", "for", "and", "with", "in", "to", "by", "on", "tablet", "tablets", "capsule", "capsules", "injection", "syrup", "drug", "drugs", "new"}
+            tokens = [t for t in q_norm.split() if len(t) >= 2 or t in ("a", "b", "c", "d", "e", "k")]
+            sig_tokens = [t for t in tokens if t not in stop_words] or tokens
+            if len(sig_tokens) >= 2:
+                and_clauses = " AND ".join(
+                    "(LOWER(COALESCE(drug_name,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(brand_name,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(active_ingredients_text,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(fdc_composition,'')) LIKE '%' || ? || '%' "
+                    "OR LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || ? || '%')"
+                    for _ in sig_tokens
+                )
+                and_params: list[str] = []
+                for t in sig_tokens:
+                    and_params.extend([t, t, t, t, t])
+                token_pats = [re.compile(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", flags=re.I) for t in sig_tokens]
+                for r in conn.execute(
+                    f"""
+                    SELECT id, drug_name, brand_name, active_ingredients_text, fdc_composition, manufacturer_name
+                    FROM decisions
+                    WHERE {and_clauses}
+                    """,
+                    and_params,
+                ).fetchall():
+                    subj_text = norm_text(
+                        f"{r['drug_name'] or ''} {r['brand_name'] or ''} "
+                        f"{r['active_ingredients_text'] or ''} {r['fdc_composition'] or ''} {r['manufacturer_name'] or ''}"
+                    )
+                    if all(pat.search(subj_text) for pat in token_pats):
+                        primary_ids.append(int(r["id"]))
+
         if primary_ids:
             merged_ids = list(dict.fromkeys(primary_ids))
             rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=merged_ids)

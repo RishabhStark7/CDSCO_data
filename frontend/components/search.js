@@ -113,7 +113,7 @@ window.SearchView = (() => {
       classification: state.classification,
       sort: state.sort,
       confirm_normalized: state.confirm_normalized ? "true" : "",
-      limit: 500,
+      limit: state.limit || 500,
     };
 
     try {
@@ -221,7 +221,20 @@ window.SearchView = (() => {
           renderExternalSearchBlock(data.external_search, false);
       }
 
-      resultsEl.innerHTML = `${headerInfo}${categoryTabsHtml}${bodyHtml}`;
+      const moreBtnHtml =
+        data.total > rowsToShow.length && params.limit < 2000
+          ? `<div style="margin-top:16px;text-align:center;"><button class="btn btn-outline btn-sm" id="loadAllSearchBtn">Load all ${data.total.toLocaleString()} results</button></div>`
+          : "";
+
+      resultsEl.innerHTML = `${headerInfo}${categoryTabsHtml}${bodyHtml}${moreBtnHtml}`;
+
+      const loadAllBtn = document.getElementById("loadAllSearchBtn");
+      if (loadAllBtn) {
+        loadAllBtn.addEventListener("click", () => {
+          state.limit = Math.min(2000, data.total);
+          runSearch(resultsEl);
+        });
+      }
 
       resultsEl.querySelectorAll("[data-extract-doc]").forEach((btn) => {
         btn.addEventListener("click", async () => {

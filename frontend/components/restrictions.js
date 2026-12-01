@@ -64,7 +64,7 @@ window.RestrictionsView = (() => {
           category: state.category,
           drug_type: state.drug_type,
           q: state.q,
-          limit: 300,
+          limit: 1000,
         });
         metaEl.textContent = `${data.total.toLocaleString()} records (${data.banned_sale_count.toLocaleString()} banned for sale · ${data.restricted_use_count.toLocaleString()} restricted · ${data.schedule_control_count.toLocaleString()} schedule · ${data.adr_safety_count.toLocaleString()} ADR alerts)`;
 
