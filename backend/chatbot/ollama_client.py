@@ -36,7 +36,7 @@ class OllamaClient:
     def health(self) -> dict[str, Any]:
         """Check whether Ollama is reachable and list installed local models."""
         try:
-            with httpx.Client(timeout=2.5) as client:
+            with httpx.Client(timeout=2.5, trust_env=False) as client:
                 resp = client.get(f"{self.base_url}/api/tags")
                 if resp.status_code == 200:
                     data = resp.json()
@@ -78,7 +78,7 @@ class OllamaClient:
         target_model = model or self.model
         try:
             http_timeout = httpx.Timeout(connect=2.0, read=self.timeout, write=5.0, pool=2.0)
-            with httpx.Client(timeout=http_timeout) as client:
+            with httpx.Client(timeout=http_timeout, trust_env=False) as client:
                 resp = client.post(
                     f"{self.base_url}/api/generate",
                     json={
