@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>CDSCO Regulatory Intelligence Engine</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=4.8" />
+  <link rel="stylesheet" href="/static/css/app.css?v=5.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -137,6 +137,7 @@
         <button class="btn-icon" id="chatDrawerClose" aria-label="Close"></button>
       </div>
     </div>
+    <div class="chat-drug-scope hidden" id="chatDrugScopeBar"></div>
     <div class="chat-drawer-chips" id="chatDrawerChips">
       <button class="tab-chip" data-q="List all drugs approved for Phase 4 PMS or Phase 3 cleared">Approved drugs</button>
       <button class="tab-chip" data-q="List drugs banned for sale under Section 26A">Banned drugs</button>
@@ -150,14 +151,15 @@
   </section>
 
   <!-- Locally Bundled Scripts -->
-  <script src="/static/js/icons.js?v=4.3"></script>
-  <script src="/static/js/api.js?v=4.9"></script>
-  <script src="/static/js/charts.js?v=4.3"></script>
-  <script src="/static/components/overview.js?v=4.8"></script>
-  <script src="/static/components/approved.js?v=4.5"></script>
-  <script src="/static/components/restrictions.js?v=4.5"></script>
-  <script src="/static/components/search.js?v=4.5"></script>
-  <script src="/static/components/manufacturers.js?v=4.3"></script>
+  <script src="/static/js/icons.js?v=5.0"></script>
+  <script src="/static/js/api.js?v=5.0"></script>
+  <script src="/static/js/charts.js?v=5.0"></script>
+  <script src="/static/components/drug_monograph.js?v=5.0"></script>
+  <script src="/static/components/overview.js?v=5.0"></script>
+  <script src="/static/components/approved.js?v=5.0"></script>
+  <script src="/static/components/restrictions.js?v=5.0"></script>
+  <script src="/static/components/search.js?v=5.0"></script>
+  <script src="/static/components/manufacturers.js?v=5.0"></script>
   <script src="/static/components/committees.js?v=4.3"></script>
   <script src="/static/components/library.js?v=4.3"></script>
   <script src="/static/components/timeline.js?v=4.3"></script>

@@ -5,6 +5,7 @@ window.ApprovedView = (() => {
   let state = {
     signal: "all",
     drug_type: "all",
+    intended_use: "all",
     q: "",
     limit: 500,
   };
@@ -12,6 +13,7 @@ window.ApprovedView = (() => {
   async function render(container, opts = {}) {
     if (opts && opts.signal) state.signal = opts.signal;
     if (opts && opts.drug_type) state.drug_type = opts.drug_type;
+    if (opts && opts.intended_use) state.intended_use = opts.intended_use;
     if (opts && opts.q !== undefined) state.q = opts.q;
 
     container.innerHTML = `
@@ -39,8 +41,11 @@ window.ApprovedView = (() => {
               <button class="tab-chip ${state.signal === "phase4_pms" ? "active" : ""}" data-sig="phase4_pms">Phase IV / PMS</button>
               <button class="tab-chip ${state.signal === "phase3_cleared" ? "active" : ""}" data-sig="phase3_cleared">Phase III cleared</button>
             </div>
-            <input type="text" id="approvedSearchInput" class="input" style="max-width:280px;"
-              value="${esc(state.q)}" placeholder="Filter salt, FDC, or manufacturer" />
+            <div class="row-wrap" style="gap:8px;">
+              ${DrugMonographView.intendedUseSelectHtml("approvedIntendedUse", state.intended_use, "width:160px;")}
+              <input type="text" id="approvedSearchInput" class="input" style="max-width:260px;"
+                value="${esc(state.q)}" placeholder="Filter salt, FDC, or manufacturer" />
+            </div>
           </div>
         </div>
 
@@ -57,11 +62,12 @@ window.ApprovedView = (() => {
 
     async function load() {
       gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading approved records</div>`;
-      exportBtn.href = `/api/export/approved/xlsx${CDSCOApi.qs({ signal: state.signal, drug_type: state.drug_type, q: state.q })}`;
+      exportBtn.href = `/api/export/approved/xlsx${CDSCOApi.qs({ signal: state.signal, drug_type: state.drug_type, intended_use: state.intended_use, q: state.q })}`;
       try {
         const data = await CDSCOApi.getApprovedSignals({
           signal: state.signal,
           drug_type: state.drug_type,
+          intended_use: state.intended_use,
           q: state.q,
           limit: state.limit,
         });
@@ -90,6 +96,7 @@ window.ApprovedView = (() => {
         gridEl.querySelectorAll("[data-open-timeline]").forEach((el) => {
           el.addEventListener("click", () => window.CDSCOApp.navigate("timeline", { query: el.getAttribute("data-open-timeline") }));
         });
+        DrugMonographView.wireDrugCardActions(gridEl);
       } catch (err) {
         gridEl.innerHTML = `<div class="alert alert-danger" style="grid-column:1/-1;">${esc(err.message)}</div>`;
       }
@@ -111,6 +118,11 @@ window.ApprovedView = (() => {
         btn.classList.add("active");
         load();
       });
+    });
+
+    document.getElementById("approvedIntendedUse").addEventListener("change", (e) => {
+      state.intended_use = e.target.value;
+      load();
     });
 
     let timer = null;

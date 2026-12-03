@@ -10,6 +10,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from backend.database.db import DatabaseManager
+from backend.drug_intelligence.monograph_service import build_drug_card
 from backend.search.approval_intelligence import evaluate_decision_approval_signal
 from backend.search.restriction_intelligence import evaluate_decision_restriction_signal
 from backend.search.external import (
@@ -63,6 +64,8 @@ class RegulatorySearchEngine:
         proposal_type: str | None = None,
         verification_status: str | None = None,
         data_layer: str | None = None,
+        intended_use: str | None = None,
+        drug_type: str | None = None,
         sort: str = "newest",
         confirm_normalized: bool = False,
         limit: int = 100,
@@ -79,6 +82,8 @@ class RegulatorySearchEngine:
             "proposal_type": proposal_type,
             "verification_status": verification_status,
             "data_layer": data_layer,
+            "intended_use": intended_use,
+            "drug_type": drug_type,
         }
 
         with self.db.read_connection() as conn:
@@ -190,6 +195,20 @@ class RegulatorySearchEngine:
         if filters.get("data_layer"):
             where.append("d.data_layer = ?")
             params.append(filters["data_layer"])
+        iu_flt = (filters.get("intended_use") or "").strip().upper()
+        if iu_flt and iu_flt not in ("ALL", "ANY"):
+            if iu_flt == "HUMAN":
+                where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')")
+            elif iu_flt == "VETERINARY":
+                where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')")
+            else:
+                where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) = ?")
+                params.append(iu_flt)
+        dt_flt = (filters.get("drug_type") or "").strip().lower()
+        if dt_flt in ("single", "single_salt", "single_ingredient"):
+            where.append("COALESCE(cd.is_fdc, d.is_fdc, 0) = 0")
+        elif dt_flt == "fdc":
+            where.append("COALESCE(cd.is_fdc, d.is_fdc, 0) = 1")
 
         sql = f"""
             SELECT d.*,
@@ -197,11 +216,19 @@ class RegulatorySearchEngine:
                    doc.title AS document_title,
                    doc.local_pdf_path,
                    doc.source_url AS document_source_url,
-                   m.canonical_name AS manufacturer_canonical
+                   doc.intended_use_summary AS document_intended_use_summary,
+                   m.canonical_name AS manufacturer_canonical,
+                   cd.id AS resolved_canonical_drug_id,
+                   cd.stable_uid AS canonical_drug_uid,
+                   cd.canonical_name AS canonical_drug_name,
+                   cd.is_fdc AS canonical_is_fdc,
+                   cd.ingredient_count AS canonical_ingredient_count,
+                   cd.composition_signature AS canonical_composition_signature
             FROM decisions d
             LEFT JOIN committees c ON c.id = d.committee_id
             LEFT JOIN documents doc ON doc.id = d.document_id
             LEFT JOIN manufacturers m ON m.id = d.manufacturer_id
+            LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
             WHERE {' AND '.join(where)}
         """
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
@@ -403,11 +430,16 @@ class RegulatorySearchEngine:
         superset_multi: list[dict[str, Any]] = []
 
         for row in all_rows:
-            linked_cnt = len(row.get("ingredients") or [])
-            # For Co-Packs/Combikits where linked_cnt < req_count, inspect '+' segments in fdc_composition / drug_name
-            comp_src = row.get("fdc_composition") or row.get("active_ingredients_text") or row.get("drug_name") or ""
-            plus_cnt = len([p for p in comp_src.split("+") if p.strip()]) if "+" in comp_src else 0
-            total_ing_cnt = max(linked_cnt, plus_cnt, req_count)
+            # Prefer canonical drug ingredient count when available for accurate exact vs. superset classification
+            canon_cnt = int(row.get("canonical_ingredient_count") or 0)
+            if canon_cnt >= req_count:
+                total_ing_cnt = canon_cnt
+            else:
+                linked_cnt = len(row.get("ingredients") or [])
+                # For Co-Packs/Combikits where linked_cnt < req_count, inspect '+' segments in fdc_composition / drug_name
+                comp_src = row.get("fdc_composition") or row.get("active_ingredients_text") or row.get("drug_name") or ""
+                plus_cnt = len([p for p in comp_src.split("+") if p.strip()]) if "+" in comp_src else 0
+                total_ing_cnt = max(linked_cnt, plus_cnt, req_count)
             extras = max(0, total_ing_cnt - req_count)
             row["fdc_extra_ingredient_count"] = extras
             if extras == 0:
@@ -946,6 +978,401 @@ class RegulatorySearchEngine:
             "external_search": ext,
         }
 
+    def search_drugs(
+        self,
+        query: str = "",
+        mode: str = "auto",
+        committee: str | None = None,
+        subdivision: str | None = None,
+        manufacturer: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        classification: str | None = None,
+        proposal_type: str | None = None,
+        verification_status: str | None = None,
+        data_layer: str | None = None,
+        intended_use: str | None = None,
+        drug_type: str | None = None,
+        sort: str = "newest",
+        confirm_normalized: bool = False,
+        limit: int = 60,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Drug-centric search returning consolidated Unique Drug Cards (1 unique drug/FDC = 1 card).
+
+        Strictly preserves all FDC ingredient matching rules (A+B+C NEVER returns A+B),
+        order independence (Sulbactam + Ceftriaxone == Ceftriaxone + Sulbactam), and
+        exact vs. related/superset separation.
+        """
+        clean_q = (query or "").strip()
+        has_narrowing_filters = any(
+            bool(v and str(v).strip() and str(v).strip().lower() not in ("all", "any"))
+            for v in (
+                committee,
+                subdivision,
+                manufacturer,
+                date_from,
+                date_to,
+                classification,
+                proposal_type,
+                verification_status,
+                data_layer,
+                intended_use,
+            )
+        )
+
+        # Fast-path browse when no query text AND no record-level filters beyond drug_type/intended_use
+        if not clean_q and not any(
+            bool(v)
+            for v in (
+                committee,
+                subdivision,
+                manufacturer,
+                date_from,
+                date_to,
+                classification,
+                proposal_type,
+                verification_status,
+                data_layer,
+            )
+        ):
+            return self._browse_canonical_drugs(
+                intended_use=intended_use,
+                drug_type=drug_type,
+                sort=sort,
+                limit=limit,
+                offset=offset,
+            )
+
+        # Run full deterministic decision-level retrieval (preserving strict FDC & synonym rules)
+        dec_res = self.search(
+            query=clean_q,
+            mode=mode,
+            committee=committee,
+            subdivision=subdivision,
+            manufacturer=manufacturer,
+            date_from=date_from,
+            date_to=date_to,
+            classification=classification,
+            proposal_type=proposal_type,
+            verification_status=verification_status,
+            data_layer=data_layer,
+            intended_use=intended_use,
+            drug_type=drug_type,
+            sort=sort,
+            confirm_normalized=confirm_normalized,
+            limit=5000,
+            offset=0,
+        )
+
+        if dec_res.get("status") == "confirmation_required":
+            return {
+                **dec_res,
+                "exact_drugs": [],
+                "related_drugs": [],
+                "drugs": [],
+                "unmapped_records": [],
+                "unique_drug_count": 0,
+                "exact_drug_count": 0,
+                "related_drug_count": 0,
+                "total_regulatory_records": 0,
+                "exact_regulatory_records": 0,
+                "related_regulatory_records": 0,
+                "summary_headline": dec_res.get("message") or "Confirmation required",
+            }
+
+        eff_mode = dec_res.get("effective_mode") or "drug"
+        matched_rows: list[dict[str, Any]] = dec_res.get("results") or []
+
+        # Group decisions by canonical_drug_id, tracking exact vs. related match bucket
+        exact_groups: dict[int, list[dict[str, Any]]] = {}
+        related_groups: dict[int, list[dict[str, Any]]] = {}
+        group_labels: dict[int, str] = {}
+        unmapped_records: list[dict[str, Any]] = []
+
+        for r in matched_rows:
+            cid = r.get("canonical_drug_id") or r.get("resolved_canonical_drug_id") or r.get("drug_id")
+            if not cid:
+                unmapped_records.append(r)
+                continue
+            cid_int = int(cid)
+            mcat = r.get("match_category") or ""
+
+            is_related = False
+            if eff_mode == "strict_fdc":
+                if mcat in ("superset_plus_one", "superset_plus_multiple"):
+                    is_related = True
+            elif eff_mode == "single_ingredient":
+                if mcat in ("fdc_containing_ingredient", "related_chemical_form") or bool(r.get("canonical_is_fdc")):
+                    is_related = True
+
+            if is_related:
+                if cid_int not in exact_groups:
+                    related_groups.setdefault(cid_int, []).append(r)
+                    group_labels.setdefault(cid_int, r.get("match_label") or "Related Combination")
+                else:
+                    exact_groups[cid_int].append(r)
+            else:
+                if cid_int in related_groups:
+                    exact_groups.setdefault(cid_int, []).extend(related_groups.pop(cid_int))
+                exact_groups.setdefault(cid_int, []).append(r)
+                group_labels[cid_int] = r.get("match_label") or "Exact Match"
+
+        all_drug_ids = list(exact_groups.keys()) + list(related_groups.keys())
+        drug_rows_map: dict[int, dict[str, Any]] = {}
+        if all_drug_ids:
+            with self.db.read_connection() as conn:
+                ph = ",".join("?" for _ in all_drug_ids)
+                for dr in conn.execute(f"SELECT * FROM drugs WHERE id IN ({ph})", all_drug_ids).fetchall():
+                    drug_rows_map[int(dr["id"])] = dict(dr)
+
+                # When no narrowing record filter is active, ensure every matched canonical drug card
+                # includes ALL decisions linked to that canonical drug so status badges & totals are complete
+                if not has_narrowing_filters:
+                    for did in all_drug_ids:
+                        full_decs = [
+                            dict(x)
+                            for x in conn.execute(
+                                """
+                                SELECT d.*, c.code AS committee_code,
+                                       m.canonical_name AS manufacturer_canonical
+                                FROM decisions d
+                                LEFT JOIN committees c ON c.id = d.committee_id
+                                LEFT JOIN manufacturers m ON m.id = d.manufacturer_id
+                                WHERE d.canonical_drug_id = ?
+                                   OR (d.canonical_drug_id IS NULL AND d.drug_id = ?)
+                                """,
+                                (did, did),
+                            ).fetchall()
+                        ]
+                        if full_decs:
+                            if did in exact_groups:
+                                exact_groups[did] = full_decs
+                            elif did in related_groups:
+                                related_groups[did] = full_decs
+
+        def _sort_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if sort == "oldest":
+                return sorted(cards, key=lambda c: (c.get("earliest_event_date") or "9999", c["canonical_name"]))
+            if sort == "alpha":
+                return sorted(cards, key=lambda c: (c["canonical_name"] or "").lower())
+            if sort == "records":
+                return sorted(cards, key=lambda c: (-c["total_records"], c["canonical_name"]))
+            # Default newest: official approvals & higher record counts & latest date first
+            return sorted(
+                cards,
+                key=lambda c: (
+                    c.get("latest_event_date") or "",
+                    c.get("total_records") or 0,
+                    c.get("canonical_name") or "",
+                ),
+                reverse=True,
+            )
+
+        exact_cards: list[dict[str, Any]] = []
+        for did, decs in exact_groups.items():
+            drow = drug_rows_map.get(did)
+            if not drow:
+                continue
+            exact_cards.append(build_drug_card(drow, decs, match_type="exact", match_label=group_labels.get(did, "Exact Match")))
+
+        related_cards: list[dict[str, Any]] = []
+        for did, decs in related_groups.items():
+            drow = drug_rows_map.get(did)
+            if not drow:
+                continue
+            related_cards.append(build_drug_card(drow, decs, match_type="related", match_label=group_labels.get(did, "Related Combination")))
+
+        exact_cards = _sort_cards(exact_cards)
+        related_cards = _sort_cards(related_cards)
+        combined_cards = exact_cards + related_cards
+
+        exact_rec_cnt = sum(c["total_records"] for c in exact_cards)
+        related_rec_cnt = sum(c["total_records"] for c in related_cards)
+        total_rec_cnt = exact_rec_cnt + related_rec_cnt
+
+        # Clean summary headline matching Section 3 (e.g. "1 unique combination · 4 regulatory records")
+        if eff_mode == "strict_fdc":
+            if exact_cards and related_cards:
+                headline = (
+                    f"{len(exact_cards)} unique exact combination{'s' if len(exact_cards) != 1 else ''} · "
+                    f"{exact_rec_cnt} regulatory record{'s' if exact_rec_cnt != 1 else ''} "
+                    f"(+ {len(related_cards)} larger superset combination{'s' if len(related_cards) != 1 else ''} · {related_rec_cnt} record{'s' if related_rec_cnt != 1 else ''})"
+                )
+            elif exact_cards:
+                headline = (
+                    f"{len(exact_cards)} unique combination{'s' if len(exact_cards) != 1 else ''} · "
+                    f"{exact_rec_cnt} regulatory record{'s' if exact_rec_cnt != 1 else ''}"
+                )
+            elif related_cards:
+                headline = (
+                    f"0 exact matches · {len(related_cards)} larger combination{'s' if len(related_cards) != 1 else ''} "
+                    f"containing all requested ingredients ({related_rec_cnt} records)"
+                )
+            else:
+                headline = "0 matching combinations found"
+        else:
+            unit = "unique drug / combination" if len(combined_cards) == 1 else "unique drugs & combinations"
+            headline = f"{len(combined_cards)} {unit} · {total_rec_cnt} regulatory record{'s' if total_rec_cnt != 1 else ''}"
+
+        no_results = len(combined_cards) == 0 and len(unmapped_records) == 0 and bool(clean_q)
+
+        return {
+            "status": "ok",
+            "query": clean_q,
+            "mode": mode,
+            "effective_mode": eff_mode,
+            "sort": sort,
+            "unique_drug_count": len(combined_cards),
+            "exact_drug_count": len(exact_cards),
+            "related_drug_count": len(related_cards),
+            "total_regulatory_records": total_rec_cnt,
+            "exact_regulatory_records": exact_rec_cnt,
+            "related_regulatory_records": related_rec_cnt,
+            "summary_headline": headline,
+            "exact_drugs": exact_cards[offset : offset + limit],
+            "related_drugs": related_cards[:limit],
+            "drugs": combined_cards[offset : offset + limit],
+            "unmapped_records_count": len(unmapped_records),
+            "unmapped_records": unmapped_records[:25],
+            "parsed_query": dec_res.get("parsed_query"),
+            "requires_confirmation": False,
+            "duplicate_warnings": dec_res.get("duplicate_warnings") or [],
+            "message": NO_RESULT_PRIMARY_NOTICE if no_results else headline,
+            "no_result_notice": NO_RESULT_PRIMARY_NOTICE if no_results else None,
+            "no_result_disclaimer": NO_RESULT_LEGAL_DISCLAIMER if no_results else None,
+            "unextracted_document_matches": dec_res.get("unextracted_document_matches") or [],
+            "external_search": dec_res.get("external_search"),
+        }
+
+    def _browse_canonical_drugs(
+        self,
+        intended_use: str | None = None,
+        drug_type: str | None = None,
+        sort: str = "newest",
+        limit: int = 60,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Fast canonical drug directory browse for empty-query Drugs & FDCs view."""
+        where = ["stable_uid IS NOT NULL", "COALESCE(total_records, 0) > 0"]
+        params: list[Any] = []
+
+        dt = (drug_type or "").strip().lower()
+        if dt in ("single", "single_salt", "single_ingredient"):
+            where.append("is_fdc = 0")
+        elif dt == "fdc":
+            where.append("is_fdc = 1")
+
+        iu = (intended_use or "").strip().upper()
+        if iu and iu not in ("ALL", "ANY"):
+            if iu == "HUMAN":
+                where.append("UPPER(COALESCE(intended_use_summary, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')")
+            elif iu == "VETERINARY":
+                where.append("UPPER(COALESCE(intended_use_summary, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')")
+            else:
+                where.append("UPPER(COALESCE(intended_use_summary, 'UNSPECIFIED')) = ?")
+                params.append(iu)
+
+        if sort == "alpha":
+            order_sql = "LOWER(canonical_name) ASC"
+        elif sort == "oldest":
+            order_sql = "CASE WHEN earliest_event_date IS NULL OR earliest_event_date = '' THEN 1 ELSE 0 END, earliest_event_date ASC, total_records DESC"
+        elif sort == "records":
+            order_sql = "total_records DESC, LOWER(canonical_name) ASC"
+        else:
+            order_sql = "CASE WHEN latest_event_date IS NULL OR latest_event_date = '' THEN 1 ELSE 0 END, latest_event_date DESC, total_records DESC"
+
+        with self.db.read_connection() as conn:
+            totals_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt, COALESCE(SUM(total_records), 0) AS recs FROM drugs WHERE {' AND '.join(where)}",
+                params,
+            ).fetchone()
+            total_drugs = int(totals_row["cnt"] or 0)
+            total_recs = int(totals_row["recs"] or 0)
+
+            rows = conn.execute(
+                f"SELECT * FROM drugs WHERE {' AND '.join(where)} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+
+            cards: list[dict[str, Any]] = []
+            for dr in rows:
+                d = dict(dr)
+                badges = []
+                try:
+                    badges = json.loads(d["status_badges_json"]) if d.get("status_badges_json") else []
+                except Exception:
+                    badges = []
+                salts = []
+                try:
+                    salts = json.loads(d["salt_forms_json"]) if d.get("salt_forms_json") else []
+                except Exception:
+                    salts = []
+                ing_count = int(d.get("ingredient_count") or 1)
+                is_fdc = bool(d.get("is_fdc")) or ing_count >= 2
+                cards.append(
+                    {
+                        "drug_id": int(d["id"]),
+                        "stable_uid": d.get("stable_uid") or f"CDSCO-DRUG-{int(d['id']):06d}",
+                        "canonical_name": d.get("canonical_name") or "Unnamed Drug",
+                        "composition_signature": d.get("composition_signature") or "",
+                        "is_fdc": is_fdc,
+                        "drug_type": "FDC" if is_fdc else "Single Ingredient",
+                        "ingredient_count": ing_count,
+                        "ingredients": [p.strip() for p in (d.get("canonical_name") or "").split("+") if p.strip()],
+                        "match_type": "exact",
+                        "match_label": "Canonical Drug",
+                        "status_badges": badges,
+                        "badge_labels": [b.get("label", "") for b in badges if isinstance(b, dict)],
+                        "is_mixed_history": any(isinstance(b, dict) and b.get("label") == "Mixed Regulatory History" for b in badges),
+                        "human_status": d.get("human_status") or "No records",
+                        "veterinary_status": d.get("veterinary_status") or "No records",
+                        "intended_use_summary": d.get("intended_use_summary") or "UNSPECIFIED",
+                        "regulatory_summary_note": d.get("regulatory_summary_note") or "",
+                        "total_records": int(d.get("total_records") or 0),
+                        "official_approval_count": int(d.get("official_approval_count") or 0),
+                        "committee_recommendation_count": int(d.get("committee_rec_count") or 0),
+                        "rejection_count": int(d.get("rejection_count") or 0),
+                        "prohibition_count": int(d.get("prohibition_count") or 0),
+                        "restriction_count": int(d.get("restriction_count") or 0),
+                        "manufacturer_count": int(d.get("manufacturer_count") or 0),
+                        "earliest_event_date": d.get("earliest_event_date"),
+                        "latest_event_date": d.get("latest_event_date"),
+                        "latest_committee_recommendation": d.get("latest_committee_rec"),
+                        "salt_forms": salts,
+                        "monograph_url": f"/drugs/{d.get('stable_uid') or d['id']}",
+                    }
+                )
+
+        headline = f"{total_drugs:,} unique drugs & combinations · {total_recs:,} regulatory records"
+        return {
+            "status": "ok",
+            "query": "",
+            "mode": "auto",
+            "effective_mode": "browse",
+            "sort": sort,
+            "unique_drug_count": total_drugs,
+            "exact_drug_count": total_drugs,
+            "related_drug_count": 0,
+            "total_regulatory_records": total_recs,
+            "exact_regulatory_records": total_recs,
+            "related_regulatory_records": 0,
+            "summary_headline": headline,
+            "exact_drugs": cards,
+            "related_drugs": [],
+            "drugs": cards,
+            "unmapped_records_count": 0,
+            "unmapped_records": [],
+            "parsed_query": None,
+            "requires_confirmation": False,
+            "duplicate_warnings": [],
+            "message": headline,
+            "no_result_notice": None,
+            "no_result_disclaimer": None,
+            "unextracted_document_matches": [],
+            "external_search": build_external_search_links(""),
+        }
+
     def autocomplete(self, prefix: str, category: str = "all", limit: int = 12) -> list[dict[str, str]]:
         """Autocomplete strictly from actual database entries — never invents suggestions."""
         q = (prefix or "").strip().lower()
@@ -954,30 +1381,34 @@ class RegulatorySearchEngine:
         suggestions: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()
 
-        def add(label: str, kind: str, sub: str = "") -> None:
+        def add(label: str, kind: str, sub: str = "", drug_uid: str | None = None) -> None:
             key = (label.lower(), kind)
             if key not in seen and len(suggestions) < limit:
                 seen.add(key)
-                suggestions.append({"label": label, "type": kind, "detail": sub})
+                item = {"label": label, "type": kind, "detail": sub}
+                if drug_uid:
+                    item["drug_uid"] = drug_uid
+                suggestions.append(item)
 
         with self.db.read_connection() as conn:
             if category in ("all", "drug", "ingredient"):
-                # Prioritize concise drug/product names actually present in decisions (exclude long DTAB/DCC agenda sentences)
+                # Prioritize consolidated canonical drugs (1 unique entry per salt/FDC)
                 for r in conn.execute(
                     """
-                    SELECT DISTINCT drug_name FROM decisions
-                    WHERE drug_name IS NOT NULL
-                      AND LENGTH(TRIM(drug_name)) BETWEEN 2 AND 110
-                      AND LOWER(TRIM(drug_name)) NOT LIKE 'consideration of%'
-                      AND LOWER(TRIM(drug_name)) NOT LIKE '(additional agenda%'
-                      AND LOWER(drug_name) LIKE '%' || ? || '%'
-                    ORDER BY CASE WHEN LOWER(drug_name) LIKE ? || '%' THEN 0 ELSE 1 END,
-                             LENGTH(drug_name) ASC, drug_name
+                    SELECT stable_uid, canonical_name, is_fdc, total_records
+                    FROM drugs
+                    WHERE stable_uid IS NOT NULL
+                      AND COALESCE(total_records, 0) > 0
+                      AND LENGTH(TRIM(canonical_name)) BETWEEN 2 AND 110
+                      AND LOWER(canonical_name) LIKE '%' || ? || '%'
+                    ORDER BY CASE WHEN LOWER(canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END,
+                             total_records DESC, LENGTH(canonical_name) ASC
                     LIMIT ?
                     """,
                     (q, q, limit),
                 ):
-                    add(r["drug_name"], "drug", "Indexed Drug / Product")
+                    kind_lbl = "FDC" if r["is_fdc"] else "Drug"
+                    add(r["canonical_name"], "drug", f"{kind_lbl} · {r['total_records']} rec(s)", drug_uid=r["stable_uid"])
 
                 for r in conn.execute(
                     """

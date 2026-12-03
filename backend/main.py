@@ -17,6 +17,7 @@ from backend.api import (
     routes_chatbot,
     routes_decisions,
     routes_documents,
+    routes_drugs,
     routes_export,
     routes_search,
     routes_settings,
@@ -95,6 +96,7 @@ def create_app(db_manager: DatabaseManager | None = None, enable_startup_updates
 
     # API routers
     app.include_router(routes_analytics.router)
+    app.include_router(routes_drugs.router)
     app.include_router(routes_search.router)
     app.include_router(routes_decisions.router)
     app.include_router(routes_documents.router)
@@ -117,7 +119,8 @@ def create_app(db_manager: DatabaseManager | None = None, enable_startup_updates
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
-    def serve_dashboard():
+    @app.get("/drugs/{drug_id}", include_in_schema=False)
+    def serve_dashboard(drug_id: str | None = None):
         index_path = FRONTEND_DIR / "index.html"
         if index_path.exists():
             return FileResponse(str(index_path))

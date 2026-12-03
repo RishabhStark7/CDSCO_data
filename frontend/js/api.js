@@ -33,6 +33,12 @@ window.CDSCOApi = (() => {
     getCharts: () => request("/api/charts"),
     getFilterOptions: () => request("/api/filters/options"),
     search: (params) => request(`/api/search${qs(params)}`),
+    searchDrugs: (params) => request(`/api/search/drugs${qs(params)}`),
+    getDrugsAZ: (params) => request(`/api/drugs/az${qs(params)}`),
+    getDrugMonograph: (drugId, params = {}) =>
+      request(`/api/drugs/${encodeURIComponent(drugId)}${qs(params)}`),
+    exportDrugUrl: (drugId, format = "xlsx", params = {}) =>
+      `/api/drugs/${encodeURIComponent(drugId)}/export/${format}${qs(params)}`,
     autocomplete: (q, category = "all") => request(`/api/autocomplete${qs({ q, category })}`),
     getDecision: (id) => request(`/api/decisions/${id}`),
     correctDecision: (id, payload) =>
@@ -48,15 +54,22 @@ window.CDSCOApi = (() => {
       request(`/api/documents/${docId}/extract`, { method: "POST" }),
     ingestSamples: () => request("/api/documents/ingest-samples", { method: "POST" }),
     getCommittees: () => request("/api/committees"),
-    getManufacturers: (q = "") => request(`/api/manufacturers${qs({ q })}`),
+    getManufacturers: (q = "", intended_use = "") =>
+      request(`/api/manufacturers${qs({ q, intended_use })}`),
     getDrugs: (params = {}) => request(`/api/drugs${qs(params)}`),
     getApprovedSignals: (params = {}) => request(`/api/approvals/inferred${qs(params)}`),
     getRestrictions: (params = {}) => request(`/api/restrictions${qs(params)}`),
     getChatStatus: () => request("/api/chat/status"),
-    askChat: (question, confirm_normalized = false, use_llm = true, signal = null) =>
+    askChat: (question, confirm_normalized = false, use_llm = true, signal = null, extra = {}) =>
       request("/api/chat", {
         method: "POST",
-        body: JSON.stringify({ question, confirm_normalized, use_llm }),
+        body: JSON.stringify({
+          question,
+          confirm_normalized,
+          use_llm,
+          ...(extra && extra.drug_id ? { drug_id: extra.drug_id } : {}),
+          ...(extra && extra.intended_use ? { intended_use: extra.intended_use } : {}),
+        }),
         ...(signal ? { signal } : {}),
       }),
     getUpdateStatus: () => request("/api/updates/status"),

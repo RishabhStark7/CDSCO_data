@@ -5,12 +5,14 @@ window.RestrictionsView = (() => {
   let state = {
     category: "all",
     drug_type: "all",
+    intended_use: "all",
     q: "",
   };
 
   async function render(container, opts = {}) {
     if (opts && opts.category) state.category = opts.category;
     if (opts && opts.drug_type) state.drug_type = opts.drug_type;
+    if (opts && opts.intended_use) state.intended_use = opts.intended_use;
     if (opts && opts.q !== undefined) state.q = opts.q;
 
     container.innerHTML = `
@@ -40,8 +42,11 @@ window.RestrictionsView = (() => {
               <button class="tab-chip ${state.category === "adr_safety" ? "active" : ""}" data-cat="adr_safety">ADR safety alerts</button>
               <button class="tab-chip ${state.category === "committee_prohibition" ? "active" : ""}" data-cat="committee_prohibition">Committee recommended</button>
             </div>
-            <input type="text" id="restrictionsSearchInput" class="input" style="max-width:280px;"
-              value="${esc(state.q)}" placeholder="Filter drug, FDC, or S.O. / G.S.R." />
+            <div class="row-wrap" style="gap:8px;">
+              ${DrugMonographView.intendedUseSelectHtml("restrictionsIntendedUse", state.intended_use, "width:160px;")}
+              <input type="text" id="restrictionsSearchInput" class="input" style="max-width:260px;"
+                value="${esc(state.q)}" placeholder="Filter drug, FDC, or S.O. / G.S.R." />
+            </div>
           </div>
         </div>
 
@@ -58,11 +63,12 @@ window.RestrictionsView = (() => {
 
     async function load() {
       gridEl.innerHTML = `<div class="loading-box" style="grid-column:1/-1;">Loading banned and restricted records</div>`;
-      exportBtn.href = `/api/export/restrictions/xlsx${CDSCOApi.qs({ category: state.category, drug_type: state.drug_type, q: state.q })}`;
+      exportBtn.href = `/api/export/restrictions/xlsx${CDSCOApi.qs({ category: state.category, drug_type: state.drug_type, intended_use: state.intended_use, q: state.q })}`;
       try {
         const data = await CDSCOApi.getRestrictions({
           category: state.category,
           drug_type: state.drug_type,
+          intended_use: state.intended_use,
           q: state.q,
           limit: 1000,
         });
@@ -80,6 +86,7 @@ window.RestrictionsView = (() => {
         gridEl.querySelectorAll("[data-open-timeline]").forEach((el) => {
           el.addEventListener("click", () => window.CDSCOApp.navigate("timeline", { query: el.getAttribute("data-open-timeline") }));
         });
+        DrugMonographView.wireDrugCardActions(gridEl);
       } catch (err) {
         gridEl.innerHTML = `<div class="alert alert-danger" style="grid-column:1/-1;">${esc(err.message)}</div>`;
       }
@@ -101,6 +108,11 @@ window.RestrictionsView = (() => {
         btn.classList.add("active");
         load();
       });
+    });
+
+    document.getElementById("restrictionsIntendedUse").addEventListener("change", (e) => {
+      state.intended_use = e.target.value;
+      load();
     });
 
     let timer = null;

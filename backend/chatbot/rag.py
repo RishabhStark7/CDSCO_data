@@ -8,6 +8,7 @@ from typing import Any
 from backend.chatbot.ollama_client import OllamaClient
 from backend.config import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
 from backend.database.db import DatabaseManager
+from backend.drug_intelligence.monograph_service import get_drug_monograph
 from backend.search.approval_intelligence import (
     evaluate_decision_approval_signal,
     list_all_approval_evidence,
@@ -368,10 +369,34 @@ class RegulatoryChatbot:
     def get_status(self) -> dict[str, Any]:
         return self._get_ollama_client().health()
 
-    def ask(self, question: str, confirm_normalized: bool = False, use_llm: bool = True) -> dict[str, Any]:
+    def ask(
+        self,
+        question: str,
+        confirm_normalized: bool = False,
+        use_llm: bool = True,
+        drug_id: str | None = None,
+        intended_use: str | None = None,
+    ) -> dict[str, Any]:
         """Answer a regulatory question using deterministic retrieval + optional local LLM synthesis."""
+        if drug_id and str(drug_id).strip():
+            return self._ask_for_drug(
+                question=question,
+                drug_id=str(drug_id).strip(),
+                intended_use=intended_use,
+                use_llm=use_llm,
+            )
+
         interp = _interpret_question(question)
         subject = interp["subject_query"]
+
+        # Auto-detect explicit veterinary/human intent in general questions when intended_use not explicitly forced
+        eff_iu = intended_use
+        if not eff_iu or eff_iu.lower() in ("all", "any", ""):
+            low_q_iu = question.lower()
+            if re.search(r"\b(?:veterinary|animal\s+use|livestock|poultry|for\s+dogs|for\s+cattle|for\s+animals)\b", low_q_iu) and "human" not in low_q_iu:
+                eff_iu = "VETERINARY"
+            elif re.search(r"\bfor\s+human\s+use\b|\bhuman\s+(?:use|drugs?|approvals?)\b", low_q_iu) and "veterinary" not in low_q_iu and "animal" not in low_q_iu:
+                eff_iu = "HUMAN"
 
         # Special intent: list banned drugs / regulatory restrictions / ADR safety alerts
         if interp["intent"] in ("banned_list", "restrictions_list"):
@@ -400,6 +425,7 @@ class RegulatoryChatbot:
                 category=cat_flt,
                 drug_type=dtype_flt,
                 query=residual,
+                intended_use=eff_iu or "all",
                 limit=50,
             )
             records = rdata["results"]
@@ -484,6 +510,7 @@ class RegulatoryChatbot:
                 drug_type=dtype_flt,
                 query=residual,
                 committee=interp["committee"],
+                intended_use=eff_iu or "all",
                 limit=50,
             )
             records = ev_data["results"]
@@ -548,6 +575,7 @@ class RegulatoryChatbot:
             mode="auto",
             committee=interp["committee"],
             classification=interp["classification_filter"],
+            intended_use=eff_iu,
             sort="newest",
             confirm_normalized=confirm_normalized,
             limit=50,
@@ -817,3 +845,238 @@ class RegulatoryChatbot:
                 lines.append(f"   - Historical References Noted: {', '.join(ref_txts)}")
 
         return "\n".join(lines)
+
+    def _ask_for_drug(
+        self,
+        question: str,
+        drug_id: str,
+        intended_use: str | None = None,
+        use_llm: bool = True,
+    ) -> dict[str, Any]:
+        """Contextual drug-scoped assistant (Section 10): strictly grounds answers in the selected canonical drug."""
+        low_q = (question or "").lower()
+
+        # Infer intended-use scope from question if not explicitly filtered
+        eff_iu = intended_use
+        if not eff_iu or eff_iu.lower() in ("all", "any", ""):
+            if re.search(r"\b(?:veterinary|animal|livestock|poultry|dogs?|cats?|cattle|cows?)\b", low_q) and "human" not in low_q:
+                eff_iu = "VETERINARY"
+            elif re.search(r"\bhuman\b", low_q) and not re.search(r"\b(?:veterinary|animal)\b", low_q):
+                eff_iu = "HUMAN"
+
+        with self.db.read_connection() as conn:
+            monograph = get_drug_monograph(conn, drug_id, intended_use=eff_iu)
+            full_monograph = get_drug_monograph(conn, drug_id) if eff_iu else monograph
+
+        if not full_monograph:
+            ext = build_external_search_links(question)
+            return {
+                "question": question,
+                "drug_id": drug_id,
+                "answer": f"No canonical drug entity found for ID `{drug_id}` in the local database.",
+                "regulatory_status": {
+                    "status_category": "Drug not found",
+                    "summary": f"Canonical drug {drug_id} was not found.",
+                    "is_final_verified": False,
+                },
+                "citations": [],
+                "records_found": 0,
+                "requires_confirmation": False,
+                "external_search": ext,
+                "llm_used": False,
+                "ollama_status": self.get_status(),
+            }
+
+        ident = full_monograph["identity"]
+        canon_name = ident["canonical_name"]
+        scoped_mono = monograph or full_monograph
+        records = list(scoped_mono.get("all_records") or [])
+
+        # Optional year filter (e.g. "what changed since 2020?")
+        year_m = re.search(r"\b(?:since|after|from)\s+(19\d\d|20\d\d)\b", low_q)
+        since_year = year_m.group(1) if year_m else None
+        if since_year:
+            records = [r for r in records if (r.get("meeting_date") or "") >= f"{since_year}-01-01"]
+
+        ov = scoped_mono["overview"]
+        ext_links = build_external_search_links(
+            original_query=canon_name,
+            identified_ingredients=ident.get("ingredients") or [canon_name],
+        )
+
+        # Build strict scope-aware deterministic response for this canonical drug ONLY
+        lines: list[str] = [
+            f"**Drug Monograph Context:** {canon_name} (`{ident['stable_uid']}` · {ident['drug_type']})",
+            f"**Human Status:** {full_monograph['overview']['human_status']} | **Veterinary Status:** {full_monograph['overview']['veterinary_status']}",
+            f"**Scope-Aware Summary:** {full_monograph['overview']['regulatory_summary_note']}",
+            "",
+        ]
+
+        if eff_iu and eff_iu.upper() == "VETERINARY" and not records:
+            lines.append(
+                f"No **veterinary** CDSCO regulatory records are currently indexed for **{canon_name}**. "
+                f"(Total records across all uses: {full_monograph['overview']['all_records_total']}; "
+                f"Human records: {ident['intended_use_counts'].get('HUMAN', 0) + ident['intended_use_counts'].get('HUMAN_AND_VETERINARY', 0)})."
+            )
+        elif since_year and not records:
+            lines.append(
+                f"No regulatory records dated **{since_year} or later** were found for **{canon_name}**."
+            )
+        else:
+            # Tailor section highlights to user's specific question
+            if re.search(r"\b(?:strength|dosage|formulation|indication|route)\b", low_q):
+                apps = scoped_mono.get("approved_formulations") or []
+                if apps:
+                    lines.append(f"**Approved Formulations & Indications ({len(apps)}):**")
+                    for idx, a in enumerate(apps[:12], start=1):
+                        form_str = " · ".join(p for p in [a.get("strength"), a.get("dosage_form"), a.get("route")] if p) or a.get("drug_name")
+                        ind_str = f" | Indication: {a['indication']}" if a.get("indication") else ""
+                        lines.append(
+                            f"{idx}. **{form_str}** ({a.get('approval_type') or a.get('approval_basis')}) | "
+                            f"{a.get('meeting_date') or '—'} | {a.get('intended_use_category')}{ind_str}"
+                        )
+                    lines.append("")
+                else:
+                    lines.append("No official approved formulations are documented for this drug in the indexed CDSCO archive.")
+                    lines.append("")
+
+            if re.search(r"\b(?:manufacturer|applicant|company|firm|reject|not\s+recommended|why)\b", low_q):
+                mfrs = scoped_mono.get("manufacturers") or []
+                if mfrs:
+                    lines.append(f"**Manufacturers / Applicants ({len(mfrs)}):**")
+                    for m in mfrs[:12]:
+                        out_str = "; ".join(f"{k}: {v}" for k, v in m["outcomes"].items())
+                        lines.append(
+                            f"- **{m['manufacturer_name']}** ({m['submission_count']} submission(s), "
+                            f"{m['earliest_date'] or '—'} to {m['latest_date'] or '—'}): {out_str}"
+                        )
+                    lines.append("")
+                rej = [r for r in records if (r.get("decision_classification") or "").lower() in ("not recommended", "clinical trial not recommended")]
+                if rej:
+                    lines.append(f"**Committee Rejections / Not Recommended ({len(rej)}):**")
+                    for idx, r in enumerate(rej[:8], start=1):
+                        lines.append(
+                            f"{idx}. **{r.get('manufacturer_canonical') or r.get('manufacturer_name') or 'Applicant unspecified'}** | "
+                            f"{r.get('committee_name')} ({r.get('meeting_date') or '—'}): "
+                            f"{(r.get('exact_recommendation') or r.get('recommendation_summary') or '')[:320]}"
+                        )
+                    lines.append("")
+
+            if re.search(r"\b(?:ban|banned|prohibit|restrict|schedule|adr|safety)\b", low_q):
+                bans = scoped_mono.get("bans_and_restrictions") or []
+                if bans:
+                    lines.append(f"**Bans, Prohibitions & Restrictions ({len(bans)}):**")
+                    for idx, b in enumerate(bans[:10], start=1):
+                        lines.append(
+                            f"{idx}. **{b.get('basis')}** {b.get('gazette_number') or ''} ({b.get('meeting_date') or '—'}) "
+                            f"[{b.get('intended_use_category')}] — {(b.get('exact_recommendation') or '')[:260]}"
+                        )
+                    lines.append("")
+                else:
+                    lines.append(f"No Section 26A bans or regulatory restrictions are indexed for **{canon_name}**.")
+                    lines.append("")
+
+            if records:
+                hdr_scope = f" since {since_year}" if since_year else ""
+                lines.append(f"**Grounded Records for {canon_name}{hdr_scope} ({len(records)} total, showing up to 10):**")
+                for idx, r in enumerate(records[:10], start=1):
+                    mfr = r.get("manufacturer_canonical") or r.get("manufacturer_name")
+                    mfr_s = f" — *{mfr}*" if mfr else ""
+                    lines.append(
+                        f"{idx}. **{r.get('meeting_date') or 'Date unclear'}** | {r.get('committee_name')} "
+                        f"[{r.get('intended_use_category') or 'UNSPECIFIED'}]{mfr_s} | "
+                        f"**{r.get('decision_classification')}**\n"
+                        f"   - {(r.get('recommendation_summary') or r.get('exact_recommendation') or '')[:260]}"
+                    )
+
+        # Note related FDCs ONLY as distinct separate compositions (NEVER as evidence for this drug!)
+        rel_fdcs = full_monograph.get("related_fdcs") or []
+        if rel_fdcs and re.search(r"\b(?:related|fdc|combination|other|superset)\b", low_q):
+            lines.append("")
+            lines.append(
+                f"**Separate Related FDCs ({len(rel_fdcs)}) — Distinct Compositions (NOT evidence for {canon_name} itself):**"
+            )
+            for rf in rel_fdcs[:8]:
+                b_str = ", ".join(b["label"] for b in (rf.get("status_badges") or [])[:3]) or "Recorded"
+                lines.append(f"- **{rf['canonical_name']}** ({rf['total_records']} record(s); {b_str})")
+
+        deterministic_answer = "\n".join(lines)
+
+        citations = [
+            {
+                "decision_id": r["id"],
+                "stable_uid": r["stable_uid"],
+                "meeting_date": r.get("meeting_date"),
+                "committee": r.get("committee_name"),
+                "subdivision": r.get("subdivision_name"),
+                "agenda_number": r.get("agenda_number"),
+                "drug_name": r.get("drug_name"),
+                "manufacturer": r.get("manufacturer_canonical") or r.get("manufacturer_name"),
+                "intended_use_category": r.get("intended_use_category") or "UNSPECIFIED",
+                "decision_classification": r.get("decision_classification"),
+                "recommendation_summary": r.get("recommendation_summary"),
+                "verified_regulatory_status": r.get("verified_regulatory_status"),
+                "original_pdf_url": r.get("original_pdf_url") or r.get("document_source_url"),
+                "source_page_number": r.get("source_page_number"),
+            }
+            for r in records[:25]
+        ]
+
+        # Optional local Ollama synthesis strictly bounded to THIS canonical drug's records
+        ollama = self._get_ollama_client()
+        health = ollama.health() if use_llm else {"available": False, "model_installed": False, "message": "Local engine mode."}
+        llm_used = False
+        final_answer = deterministic_answer
+
+        if use_llm and records and health["available"] and health["model_installed"]:
+            ctx_blocks = []
+            for idx, r in enumerate(records[:6], start=1):
+                ctx_blocks.append(
+                    f"[Record {idx}] UID={r['stable_uid']} | Date={r.get('meeting_date') or 'Unknown'} | "
+                    f"Committee={r.get('committee_name')} | IntendedUse={r.get('intended_use_category')} | "
+                    f"Manufacturer={r.get('manufacturer_canonical') or r.get('manufacturer_name') or 'N/A'} | "
+                    f"Classification={r.get('decision_classification')} | Verified={r.get('verified_regulatory_status')} | "
+                    f"Page={r.get('source_page_number') or 'N/A'} | "
+                    f"Text={(r.get('exact_recommendation') or '')[:350]}"
+                )
+            prompt = (
+                f"Selected Canonical Drug: {canon_name} ({ident['stable_uid']}, {ident['drug_type']})\n"
+                f"Human Status: {full_monograph['overview']['human_status']}\n"
+                f"Veterinary Status: {full_monograph['overview']['veterinary_status']}\n"
+                f"Scope-Aware Summary: {full_monograph['overview']['regulatory_summary_note']}\n"
+                f"User Question: {question}\n\n"
+                f"STRICTLY SCOPED RECORDS FOR {canon_name} ONLY:\n" + "\n\n".join(ctx_blocks) + "\n\n"
+                "Rules: Answer strictly from these records for this exact canonical drug. Never treat a separate "
+                "manufacturer SEC rejection as invalidating a prior official approval, and never confuse human vs. veterinary scope."
+            )
+            ok, llm_text = ollama.generate(
+                prompt=prompt,
+                system_prompt=SYSTEM_PROMPT,
+                model=health.get("configured_model"),
+            )
+            if ok and llm_text:
+                final_answer = llm_text
+                llm_used = True
+
+        status_badge_cat = " · ".join(ov.get("badge_labels") or ["Regulatory History"])[:90]
+        return {
+            "question": question,
+            "drug_id": ident["stable_uid"],
+            "drug_name": canon_name,
+            "answer": final_answer,
+            "interpretation": {"intent": "drug_monograph_qa", "drug_id": ident["stable_uid"], "intended_use": eff_iu},
+            "search_query": canon_name,
+            "regulatory_status": {
+                "status_category": status_badge_cat,
+                "summary": ov.get("regulatory_summary_note") or "",
+                "is_final_verified": ov["counts"]["official_approvals"] > 0 or ov["counts"]["prohibitions"] > 0,
+                "is_inferred_approved": ov["counts"]["official_approvals"] > 0 or ov["counts"]["inferred_approvals"] > 0,
+                "badges": ov.get("badges") or [],
+            },
+            "citations": citations,
+            "records_found": len(records),
+            "requires_confirmation": False,
+            "external_search": ext_links,
+            "llm_used": llm_used,
+            "ollama_status": health,
+        }

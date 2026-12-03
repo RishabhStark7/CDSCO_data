@@ -10,6 +10,16 @@ from typing import Any
 
 from backend.config import CONTROLLED_CLASSIFICATIONS, DEFAULT_UNVERIFIED_STATUS_TEXT
 from backend.database.db import DatabaseManager
+from backend.database.migrations import (
+    refresh_document_intended_use,
+    refresh_single_drug_summary,
+    upsert_canonical_drug_entity,
+)
+from backend.drug_intelligence.canonicalizer import (
+    CanonicalIngredientResolver,
+    extract_formulation_details,
+)
+from backend.drug_intelligence.intended_use import classify_decision_intended_use
 
 
 def utc_now_iso() -> str:
@@ -739,7 +749,108 @@ class RegulatoryRepository:
                 (dec_id, reason, flags_json, priority),
             )
 
+        # v2 Drug-Centric Layer: resolve canonical drug entity, classify intended use, and refresh drug status summary
+        self._apply_drug_centric_enrichment(conn, dec_id, document_id, decision, canonical_ing_names)
+
         return dec_id, stable_uid, is_new
+
+    def _apply_drug_centric_enrichment(
+        self,
+        conn: sqlite3.Connection,
+        decision_id: int,
+        document_id: int,
+        decision_input: dict[str, Any],
+        canonical_ing_names: list[str],
+    ) -> None:
+        """Resolve canonical drug entity, evidence-based intended use, and aggregated status for a decision."""
+        row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+        if not row:
+            return
+        d = dict(row)
+        doc_row = conn.execute("SELECT title FROM documents WHERE id = ?", (document_id,)).fetchone()
+        doc_title = doc_row["title"] if doc_row else ""
+
+        if decision_input.get("intended_use_category") and decision_input.get("intended_use_verification_status") == "Verified from Source":
+            iu_cat = decision_input["intended_use_category"]
+            iu_species = decision_input.get("target_species")
+            iu_ev = decision_input.get("intended_use_evidence")
+            iu_page = decision_input.get("intended_use_source_page") or d.get("source_page_number")
+            iu_conf = decision_input.get("intended_use_confidence") or "High"
+            iu_ver = decision_input.get("intended_use_verification_status") or "Verified from Source"
+        else:
+            iu = classify_decision_intended_use(d, document_title=doc_title)
+            iu_cat = iu.intended_use_category
+            iu_species = iu.target_species
+            iu_ev = iu.intended_use_evidence
+            iu_page = iu.intended_use_source_page
+            iu_conf = iu.intended_use_confidence
+            iu_ver = iu.intended_use_verification_status
+
+        form = extract_formulation_details(d)
+        resolver = CanonicalIngredientResolver(conn)
+        linked_ings = [{"canonical_name": n} for n in canonical_ing_names]
+        res = resolver.resolve_decision(d, linked_ingredients=linked_ings)
+
+        canon_drug_id: int | None = None
+        if res.is_drug_entity and res.stable_uid and res.canonical_name and res.composition_signature:
+            canon_drug_id = upsert_canonical_drug_entity(
+                conn=conn,
+                stable_uid=res.stable_uid,
+                canonical_name=res.canonical_name,
+                composition_signature=res.composition_signature,
+                is_fdc=res.is_fdc,
+                ingredient_count=res.ingredient_count,
+                canonical_ingredients=res.canonical_ingredients,
+                salt_forms=res.salt_forms,
+                published_name=res.published_name,
+                is_ambiguous=res.is_ambiguous,
+                mapping_notes=res.mapping_notes,
+            )
+
+        conn.execute(
+            """
+            UPDATE decisions
+            SET canonical_drug_id = ?,
+                strength = COALESCE(NULLIF(strength, ''), ?),
+                ingredient_ratio = COALESCE(NULLIF(ingredient_ratio, ''), ?),
+                dosage_form = COALESCE(NULLIF(dosage_form, ''), ?),
+                route = COALESCE(NULLIF(route, ''), ?),
+                release_characteristics = COALESCE(NULLIF(release_characteristics, ''), ?),
+                indication = COALESCE(NULLIF(indication, ''), ?),
+                approval_type = COALESCE(NULLIF(approval_type, ''), ?),
+                intended_use_category = ?,
+                target_species = ?,
+                intended_use_evidence = ?,
+                intended_use_source_page = ?,
+                intended_use_confidence = ?,
+                intended_use_verification_status = ?,
+                mapping_status = ?,
+                mapping_notes = ?
+            WHERE id = ?
+            """,
+            (
+                canon_drug_id,
+                form["strength"],
+                form["ingredient_ratio"],
+                form["dosage_form"],
+                form["route"],
+                form["release_characteristics"],
+                form["indication"],
+                form["approval_type"],
+                iu_cat,
+                iu_species,
+                iu_ev,
+                iu_page,
+                iu_conf,
+                iu_ver,
+                res.mapping_status,
+                res.mapping_notes,
+                decision_id,
+            ),
+        )
+
+        if canon_drug_id is not None:
+            refresh_single_drug_summary(conn, canon_drug_id)
 
     def refresh_document_decision_count(self, conn: sqlite3.Connection, document_id: int) -> None:
         cnt = conn.execute(
@@ -749,6 +860,7 @@ class RegulatoryRepository:
             "UPDATE documents SET decision_count = ?, updated_at = datetime('now') WHERE id = ?",
             (int(cnt), document_id),
         )
+        refresh_document_intended_use(conn, document_id)
 
     def link_historical_references(self, conn: sqlite3.Connection) -> int:
         """Link unverified historical references to original decision records when available."""

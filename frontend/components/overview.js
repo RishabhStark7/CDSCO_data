@@ -103,6 +103,12 @@ window.OverviewView = (() => {
       st.basis,
     ].filter(Boolean);
 
+    const iuHtml =
+      window.DrugMonographView && r.intended_use_category
+        ? window.DrugMonographView.intendedUseBadge(r.intended_use_category, r.target_species)
+        : "";
+    const monoUid = r.canonical_drug_uid || "";
+
     return `
       <article class="decision-card" data-open-dec="${r.id}">
         <div class="dc-top">
@@ -110,13 +116,23 @@ window.OverviewView = (() => {
             <div class="dc-drug">${esc(drug)}</div>
             <div class="dc-meta">${metaParts.map((p) => `<span>${esc(p)}</span>`).join("<span>&middot;</span>")}</div>
           </div>
-          <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+          <div class="row-wrap" style="gap:4px;align-items:center;">
+            ${iuHtml}
+            <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+          </div>
         </div>
 
         <div class="dc-summary">${esc(snippet)}</div>
 
         <div class="dc-foot">
-          <button class="btn-link" data-open-timeline="${esc(drug)}" onclick="event.stopPropagation()">Timeline</button>
+          <div class="row-wrap" style="gap:10px;">
+            ${
+              monoUid
+                ? `<button class="btn-link" data-open-monograph="${esc(monoUid)}" onclick="event.stopPropagation()">Drug monograph</button>`
+                : ""
+            }
+            <button class="btn-link" data-open-timeline="${esc(drug)}" onclick="event.stopPropagation()">Timeline</button>
+          </div>
           <div class="row-wrap" style="gap:8px;">
             ${
               r.original_pdf_url

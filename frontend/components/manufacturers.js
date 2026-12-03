@@ -8,8 +8,9 @@ window.ManufacturersView = (() => {
       <div class="stack">
         <div class="card card-compact">
           <div class="row-wrap" style="gap:8px;">
-            <input type="text" id="mfrSearchInput" class="input" style="max-width:400px;"
+            <input type="text" id="mfrSearchInput" class="input" style="max-width:360px;"
               placeholder="Search manufacturer" />
+            ${DrugMonographView.intendedUseSelectHtml("mfrIntendedUse", "all", "width:165px;")}
             <button class="btn btn-primary" id="mfrSearchBtn">Search</button>
           </div>
         </div>
@@ -34,9 +35,11 @@ window.ManufacturersView = (() => {
     const histTitle = document.getElementById("mfrHistTitle");
     const expEl = document.getElementById("mfrExportBtns");
     const inputEl = document.getElementById("mfrSearchInput");
+    const iuEl = document.getElementById("mfrIntendedUse");
 
     async function loadManufacturers(q = "") {
-      const data = await CDSCOApi.getManufacturers(q);
+      const iu = iuEl.value === "all" ? "" : iuEl.value;
+      const data = await CDSCOApi.getManufacturers(q, iu);
       if (!data.manufacturers.length) {
         listEl.innerHTML = `<div class="muted text-sm">No matching manufacturers</div>`;
         return;
@@ -72,13 +75,14 @@ window.ManufacturersView = (() => {
     }
 
     async function loadHistory(mfrName) {
+      const iu = iuEl.value === "all" ? "" : iuEl.value;
       histTitle.textContent = mfrName;
       expEl.innerHTML = `
-        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q: mfrName, mode: "manufacturer" })}">Excel</a>
-        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q: mfrName, mode: "manufacturer" })}">CSV</a>
+        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q: mfrName, mode: "manufacturer", intended_use: iu })}">Excel</a>
+        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q: mfrName, mode: "manufacturer", intended_use: iu })}">CSV</a>
       `;
       histEl.innerHTML = `<div class="loading-box">Loading history</div>`;
-      const res = await CDSCOApi.search({ q: mfrName, mode: "manufacturer", sort: "newest", limit: 150 });
+      const res = await CDSCOApi.search({ q: mfrName, mode: "manufacturer", intended_use: iu, sort: "newest", limit: 150 });
       if (!res.results.length) {
         histEl.innerHTML = `<div class="muted text-sm">No decisions found</div>`;
         return;
@@ -107,6 +111,7 @@ window.ManufacturersView = (() => {
     }
 
     document.getElementById("mfrSearchBtn").addEventListener("click", () => loadManufacturers(inputEl.value.trim()));
+    iuEl.addEventListener("change", () => loadManufacturers(inputEl.value.trim()));
     inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") loadManufacturers(inputEl.value.trim());
     });

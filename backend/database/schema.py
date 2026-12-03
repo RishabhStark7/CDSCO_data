@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "2.0.0"
 
 SCHEMA_SQL = r"""
 PRAGMA foreign_keys = ON;
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS documents (
     page_count INTEGER DEFAULT 0,
     is_scanned INTEGER NOT NULL DEFAULT 0,
     processing_status TEXT NOT NULL DEFAULT 'discovered', -- discovered, downloaded, extracted, failed, inaccessible
+    intended_use_summary TEXT NOT NULL DEFAULT 'UNSPECIFIED',
     verification_status TEXT NOT NULL DEFAULT 'Pending Review',
     data_layer TEXT NOT NULL DEFAULT 'local_extracted', -- shared_verified, local_extracted, pending_review
     dataset_version TEXT,
@@ -156,8 +157,10 @@ CREATE INDEX IF NOT EXISTS idx_ing_alias_type ON ingredient_aliases(alias_type);
 -- 10. Drugs / Products (Single-ingredient products, FDCs, biologics, CAR-T, regulatory subjects)
 CREATE TABLE IF NOT EXISTS drugs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stable_uid TEXT UNIQUE,
     canonical_name TEXT NOT NULL,
     normalized_key TEXT NOT NULL UNIQUE,
+    composition_signature TEXT,
     brand_name TEXT,
     is_fdc INTEGER NOT NULL DEFAULT 0,
     ingredient_count INTEGER NOT NULL DEFAULT 0,
@@ -165,7 +168,57 @@ CREATE TABLE IF NOT EXISTS drugs (
     strength TEXT,
     dosage_form TEXT,
     route TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    synonyms_json TEXT,
+    salt_forms_json TEXT,
+    published_names_json TEXT,
+    human_status TEXT,
+    veterinary_status TEXT,
+    status_badges_json TEXT,
+    regulatory_summary_note TEXT,
+    total_records INTEGER NOT NULL DEFAULT 0,
+    official_approval_count INTEGER NOT NULL DEFAULT 0,
+    committee_rec_count INTEGER NOT NULL DEFAULT 0,
+    rejection_count INTEGER NOT NULL DEFAULT 0,
+    prohibition_count INTEGER NOT NULL DEFAULT 0,
+    restriction_count INTEGER NOT NULL DEFAULT 0,
+    manufacturer_count INTEGER NOT NULL DEFAULT 0,
+    earliest_event_date TEXT,
+    latest_event_date TEXT,
+    latest_committee_rec TEXT,
+    intended_use_summary TEXT NOT NULL DEFAULT 'UNSPECIFIED',
+    is_ambiguous_mapping INTEGER NOT NULL DEFAULT 0,
+    mapping_notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS drug_aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    drug_id INTEGER NOT NULL REFERENCES drugs(id) ON DELETE CASCADE,
+    alias_name TEXT NOT NULL,
+    normalized_alias TEXT NOT NULL,
+    alias_type TEXT NOT NULL DEFAULT 'published_name',
+    source_evidence TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(drug_id, normalized_alias)
+);
+
+CREATE TABLE IF NOT EXISTS drug_documents (
+    drug_id INTEGER NOT NULL REFERENCES drugs(id) ON DELETE CASCADE,
+    document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    record_count INTEGER NOT NULL DEFAULT 0,
+    pages_json TEXT,
+    PRIMARY KEY (drug_id, document_id)
+);
+
+CREATE TABLE IF NOT EXISTS drug_status_assessments (
+    drug_id INTEGER PRIMARY KEY REFERENCES drugs(id) ON DELETE CASCADE,
+    badges_json TEXT NOT NULL,
+    dimensions_json TEXT NOT NULL,
+    human_status TEXT,
+    veterinary_status TEXT,
+    regulatory_summary_note TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_drugs_fdc_sig ON drugs(fdc_signature);
@@ -193,6 +246,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     committee_id INTEGER REFERENCES committees(id) ON DELETE SET NULL,
     subdivision_id INTEGER REFERENCES committee_subdivisions(id) ON DELETE SET NULL,
     drug_id INTEGER REFERENCES drugs(id) ON DELETE SET NULL,
+    canonical_drug_id INTEGER REFERENCES drugs(id) ON DELETE SET NULL,
     manufacturer_id INTEGER REFERENCES manufacturers(id) ON DELETE SET NULL,
 
     -- Meeting & Agenda identifiers
@@ -214,8 +268,20 @@ CREATE TABLE IF NOT EXISTS decisions (
     brand_name TEXT,
     manufacturer_name TEXT,
     strength TEXT,
+    ingredient_ratio TEXT,
     dosage_form TEXT,
     route TEXT,
+    release_characteristics TEXT,
+    indication TEXT,
+    approval_type TEXT,
+    intended_use_category TEXT NOT NULL DEFAULT 'UNSPECIFIED',
+    target_species TEXT,
+    intended_use_evidence TEXT,
+    intended_use_source_page INTEGER,
+    intended_use_confidence TEXT NOT NULL DEFAULT 'Low',
+    intended_use_verification_status TEXT NOT NULL DEFAULT 'Unverified',
+    mapping_status TEXT NOT NULL DEFAULT 'mapped',
+    mapping_notes TEXT,
 
     -- Proposal & Recommendation fields
     proposal_type TEXT,
@@ -256,6 +322,13 @@ CREATE INDEX IF NOT EXISTS idx_decisions_class ON decisions(decision_classificat
 CREATE INDEX IF NOT EXISTS idx_decisions_doc ON decisions(document_id);
 CREATE INDEX IF NOT EXISTS idx_decisions_app_no ON decisions(application_number);
 CREATE INDEX IF NOT EXISTS idx_decisions_data_layer ON decisions(data_layer);
+CREATE INDEX IF NOT EXISTS idx_decisions_canonical_drug ON decisions(canonical_drug_id);
+CREATE INDEX IF NOT EXISTS idx_decisions_intended_use ON decisions(intended_use_category);
+CREATE INDEX IF NOT EXISTS idx_drugs_stable_uid ON drugs(stable_uid);
+CREATE INDEX IF NOT EXISTS idx_drugs_comp_sig ON drugs(composition_signature);
+CREATE INDEX IF NOT EXISTS idx_drugs_total_records ON drugs(total_records DESC);
+CREATE INDEX IF NOT EXISTS idx_drug_aliases_norm ON drug_aliases(normalized_alias);
+CREATE INDEX IF NOT EXISTS idx_documents_intended_use ON documents(intended_use_summary);
 
 -- Direct decision <-> ingredients table for ultra-fast deterministic strict FDC matching
 CREATE TABLE IF NOT EXISTS decision_ingredients (

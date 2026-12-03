@@ -29,6 +29,7 @@ def list_documents(
     pub_from: str | None = Query(None),
     pub_to: str | None = Query(None),
     processing_status: str | None = Query(None),
+    intended_use: str | None = Query(None, description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     sort: str = Query("newest"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -61,6 +62,15 @@ def list_documents(
     if processing_status:
         where.append("d.processing_status = ?")
         params.append(processing_status)
+    iu = (intended_use or "").strip().upper()
+    if iu and iu not in ("ALL", "ANY"):
+        if iu == "HUMAN":
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')")
+        elif iu == "VETERINARY":
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')")
+        else:
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) = ?")
+            params.append(iu)
 
     order = "ASC" if sort == "oldest" else "DESC"
     with db.read_connection() as conn:

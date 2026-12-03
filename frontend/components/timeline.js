@@ -12,9 +12,10 @@ window.TimelineView = (() => {
             <span id="tlExportSlot" class="row-wrap"></span>
           </div>
           <div class="row-wrap" style="gap:8px;">
-            <input type="text" id="tlQuery" class="input" style="flex:1;max-width:440px;"
+            <input type="text" id="tlQuery" class="input" style="flex:1;max-width:400px;"
               value="${esc(initialQuery || "")}"
               placeholder="Drug or ingredient name" />
+            ${DrugMonographView.intendedUseSelectHtml("tlIntendedUse", "all", "width:165px;")}
             <select id="tlSort" class="select" style="width:140px;">
               <option value="newest">Newest</option>
               <option value="oldest">Oldest</option>
@@ -27,19 +28,21 @@ window.TimelineView = (() => {
     `;
 
     const qEl = document.getElementById("tlQuery");
+    const iuEl = document.getElementById("tlIntendedUse");
     const sortEl = document.getElementById("tlSort");
     const bodyEl = document.getElementById("tlBody");
     const expEl = document.getElementById("tlExportSlot");
 
     async function load() {
       const q = qEl.value.trim();
+      const intended_use = iuEl.value === "all" ? "" : iuEl.value;
       const sort = sortEl.value;
       expEl.innerHTML = `
-        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q, sort })}">Excel</a>
-        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q, sort })}">CSV</a>
+        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", { q, sort, intended_use })}">Excel</a>
+        <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", { q, sort, intended_use })}">CSV</a>
       `;
       bodyEl.innerHTML = `<div class="loading-box">Loading timeline</div>`;
-      const data = await CDSCOApi.getTimeline({ q, sort });
+      const data = await CDSCOApi.getTimeline({ q, sort, intended_use });
 
       if (!data.events.length) {
         bodyEl.innerHTML = `<div class="card">${SearchView.renderExternalSearchBlock(data.external_search, true)}</div>`;
@@ -84,6 +87,7 @@ window.TimelineView = (() => {
     }
 
     document.getElementById("tlLoadBtn").addEventListener("click", load);
+    iuEl.addEventListener("change", load);
     sortEl.addEventListener("change", load);
     qEl.addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
     await load();

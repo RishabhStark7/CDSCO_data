@@ -232,6 +232,7 @@ def list_all_approval_evidence(
     drug_type: str = "all",
     query: str = "",
     committee: str | None = None,
+    intended_use: str = "all",
     sort: str = "newest",
     limit: int = 500,
 ) -> dict[str, Any]:
@@ -269,6 +270,15 @@ def list_all_approval_evidence(
     if committee:
         where.append("(LOWER(c.code) = LOWER(?) OR LOWER(d.committee_name) LIKE '%' || LOWER(?) || '%')")
         params.extend([committee, committee])
+    iu_norm = (intended_use or "all").strip().upper()
+    if iu_norm and iu_norm not in ("ALL", "ANY"):
+        if iu_norm == "HUMAN":
+            where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')")
+        elif iu_norm == "VETERINARY":
+            where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')")
+        else:
+            where.append("UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) = ?")
+            params.append(iu_norm)
 
     order = "ASC" if sort == "oldest" else "DESC"
     with db.read_connection() as conn:
@@ -276,10 +286,12 @@ def list_all_approval_evidence(
             dict(r)
             for r in conn.execute(
                 f"""
-                SELECT d.*, c.code AS committee_code, doc.title AS document_title, doc.source_url AS document_source_url
+                SELECT d.*, c.code AS committee_code, doc.title AS document_title, doc.source_url AS document_source_url,
+                       cd.stable_uid AS canonical_drug_uid, cd.canonical_name AS canonical_drug_name
                 FROM decisions d
                 LEFT JOIN committees c ON c.id = d.committee_id
                 LEFT JOIN documents doc ON doc.id = d.document_id
+                LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
                 WHERE {' AND '.join(where)}
                 ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END,
                          d.meeting_date {order}, d.id DESC

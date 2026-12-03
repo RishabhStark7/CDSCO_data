@@ -33,10 +33,12 @@ def get_decision_detail(request: Request, decision_id: int):
         row = conn.execute(
             """
             SELECT d.*, c.code AS committee_code, doc.title AS document_title,
-                   doc.local_pdf_path, doc.source_url AS document_source_url
+                   doc.local_pdf_path, doc.source_url AS document_source_url,
+                   cd.stable_uid AS canonical_drug_uid, cd.canonical_name AS canonical_drug_name
             FROM decisions d
             LEFT JOIN committees c ON c.id = d.committee_id
             LEFT JOIN documents doc ON doc.id = d.document_id
+            LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
             WHERE d.id = ?
             """,
             (decision_id,),
@@ -125,11 +127,12 @@ def regulatory_timeline(
     q: str = Query("", description="Drug, ingredient, FDC, or product name"),
     sort: str = Query("newest", description="newest|oldest"),
     committee: str | None = Query(None),
+    intended_use: str | None = Query(None, description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     limit: int = Query(200, ge=1, le=500),
 ):
     """Date-wise regulatory history separating current committee decisions from historical references."""
     engine = RegulatorySearchEngine(request.app.state.db)
-    res = engine.search(query=q, mode="auto", committee=committee, sort=sort, limit=limit)
+    res = engine.search(query=q, mode="auto", committee=committee, intended_use=intended_use, sort=sort, limit=limit)
 
     events: list[dict[str, Any]] = []
     for dec in res.get("results", []):
@@ -144,6 +147,10 @@ def regulatory_timeline(
                 "meeting_number": dec.get("meeting_number"),
                 "agenda_number": dec.get("agenda_number"),
                 "drug_name": dec.get("drug_name"),
+                "canonical_drug_uid": dec.get("canonical_drug_uid"),
+                "canonical_drug_name": dec.get("canonical_drug_name"),
+                "intended_use_category": dec.get("intended_use_category") or "UNSPECIFIED",
+                "target_species": dec.get("target_species"),
                 "manufacturer": dec.get("manufacturer_name"),
                 "proposal": dec.get("proposal_description"),
                 "recommendation": dec.get("recommendation_summary"),

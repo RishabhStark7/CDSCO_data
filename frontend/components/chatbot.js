@@ -26,7 +26,10 @@ window.ChatbotView = (() => {
         <div class="card">
           <div class="section-head" style="margin-bottom:16px;">
             <h2 class="section-title">Regulatory assistant</h2>
-            ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure</button>` : ""}
+            <div class="row-wrap" style="gap:8px;align-items:center;">
+              ${DrugMonographView.intendedUseSelectHtml("chatIntendedUse", "all", "width:165px;")}
+              ${!(status.available && status.model_installed) ? `<button class="btn btn-outline btn-sm" id="goOllamaSettings">Configure</button>` : ""}
+            </div>
           </div>
 
           <div class="tab-strip" id="chatSampleChips" style="margin-bottom:16px;">
@@ -159,7 +162,9 @@ window.ChatbotView = (() => {
         settled = true;
         controller.abort();
         try {
-          const fastRes = await CDSCOApi.askChat(q, confirmNormalized, false);
+          const iuEl = document.getElementById("chatIntendedUse");
+          const iu = iuEl && iuEl.value !== "all" ? iuEl.value : "";
+          const fastRes = await CDSCOApi.askChat(q, confirmNormalized, false, null, iu ? { intended_use: iu } : {});
           history[loadingIdx] = { role: "bot", data: fastRes };
         } catch (err2) {
           history[loadingIdx] = {
@@ -185,7 +190,9 @@ window.ChatbotView = (() => {
 
       const timer = setTimeout(fallbackToLocal, 24000);
       try {
-        const res = await CDSCOApi.askChat(q, confirmNormalized, true, controller.signal);
+        const iuEl = document.getElementById("chatIntendedUse");
+        const iu = iuEl && iuEl.value !== "all" ? iuEl.value : "";
+        const res = await CDSCOApi.askChat(q, confirmNormalized, true, controller.signal, iu ? { intended_use: iu } : {});
         if (!settled) {
           settled = true;
           clearTimeout(timer);

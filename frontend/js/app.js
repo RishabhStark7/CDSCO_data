@@ -11,6 +11,7 @@ window.CDSCOApp = (() => {
     approved: ["Approved drugs", ApprovedView],
     restrictions: ["Bans and restrictions", RestrictionsView],
     search: ["Search and A–Z", SearchView],
+    drug_monograph: ["Regulatory drug monograph", DrugMonographView],
     timeline: ["Drug timeline", TimelineView],
     manufacturers: ["Manufacturers", ManufacturersView],
     committees: ["Committees", CommitteesView],
@@ -19,6 +20,9 @@ window.CDSCOApp = (() => {
     updates: ["Sync and settings", UpdatesView],
     settings: ["Sync and settings", UpdatesView],
   };
+
+  let drawerDrugContext = null; // { drugId, drugName }
+  let openDrawerScopedFn = null;
 
   function hydrateIcons() {
     document.querySelectorAll("#navList .nav-row[data-icon]").forEach((row) => {
@@ -41,11 +45,15 @@ window.CDSCOApp = (() => {
     if (!VIEW_META[viewName]) viewName = "overview";
     currentView = viewName;
 
+    if (viewName !== "drug_monograph" && window.location.pathname.startsWith("/drugs/") && !opts.skipHistory) {
+      window.history.pushState({ view: viewName }, "", "/");
+    }
+
     const [title, viewMod] = VIEW_META[viewName];
     const titleEl = document.getElementById("pageTitle");
     if (titleEl) titleEl.textContent = title;
 
-    const activeKey = viewName === "settings" ? "updates" : viewName;
+    const activeKey = viewName === "settings" ? "updates" : viewName === "drug_monograph" ? "search" : viewName;
     document.querySelectorAll("#navList .nav-row").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-view") === activeKey);
     });
@@ -56,12 +64,9 @@ window.CDSCOApp = (() => {
 
     try {
       if (viewName === "search") {
-        await viewMod.render(
-          container,
-          opts.query !== undefined ? opts.query : null,
-          opts.filters || null,
-          opts.tab || null
-        );
+        await viewMod.render(container, opts || {});
+      } else if (viewName === "drug_monograph") {
+        await viewMod.render(container, opts || {});
       } else if (viewName === "approved" || viewName === "restrictions") {
         await viewMod.render(container, opts);
       } else if (viewName === "timeline") {
@@ -72,6 +77,26 @@ window.CDSCOApp = (() => {
     } catch (err) {
       container.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
     }
+  }
+
+  async function openDrugMonograph(drugId, opts = {}) {
+    if (!drugId) return;
+    const cleanId = encodeURIComponent(String(drugId));
+    const targetUrl = `/drugs/${cleanId}`;
+    if (!opts.skipHistory && window.location.pathname !== targetUrl) {
+      window.history.pushState({ view: "drug_monograph", drugId: String(drugId) }, "", targetUrl);
+    }
+    await navigate("drug_monograph", {
+      drugId: String(drugId),
+      tab: opts.tab || "overview",
+      resetTab: !opts.tab,
+      skipHistory: true,
+    });
+  }
+
+  function openDrugAssistant(drugId, drugName = "") {
+    drawerDrugContext = drugId ? { drugId: String(drugId), drugName: drugName || String(drugId) } : null;
+    if (openDrawerScopedFn) openDrawerScopedFn();
   }
 
   async function openDecisionModal(decisionId, onUpdated = null) {
@@ -100,10 +125,14 @@ window.CDSCOApp = (() => {
 
       body.innerHTML = `
         <div class="row-wrap" style="justify-content:space-between;margin-bottom:20px;">
-          <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+          <div class="row-wrap" style="gap:6px;align-items:center;">
+            <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+            ${window.DrugMonographView ? window.DrugMonographView.intendedUseBadge(dec.intended_use_category, dec.target_species) : ""}
+          </div>
           <div class="row-wrap">
+            ${dec.canonical_drug_uid ? `<button class="btn btn-primary btn-xs" id="modalMonographBtn">Drug monograph</button>` : ""}
             <button class="btn btn-outline btn-xs" id="modalTimelineBtn">Timeline</button>
-            ${dec.original_pdf_url ? `<a class="btn btn-primary btn-xs" href="${esc(dec.original_pdf_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF</a>` : ""}
+            ${dec.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(dec.original_pdf_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF</a>` : ""}
             ${dec.document_id ? `<a class="btn btn-outline btn-xs" href="/api/documents/${dec.document_id}/pdf" target="_blank">Local PDF</a>` : ""}
           </div>
         </div>
@@ -124,6 +153,8 @@ window.CDSCOApp = (() => {
           <div class="detail-kv"><div class="k">Ingredients</div><div class="v">${esc(dec.active_ingredients_text || "—")}</div></div>
           <div class="detail-kv"><div class="k">Strength and form</div><div class="v">${esc([dec.brand_name, dec.strength, dec.dosage_form, dec.route].filter(Boolean).join(" · ") || "—")}</div></div>
           <div class="detail-kv"><div class="k">Application number</div><div class="v mono">${esc(dec.application_number || "—")}</div></div>
+          <div class="detail-kv"><div class="k">Intended use</div><div class="v">${esc(dec.intended_use_category || "UNSPECIFIED")}${dec.target_species ? ` (${esc(dec.target_species)})` : ""}</div></div>
+          <div class="detail-kv"><div class="k">Intended-use evidence</div><div class="v text-xs">${esc(dec.intended_use_evidence || "—")}</div></div>
         </div>
 
         ${
@@ -182,6 +213,14 @@ window.CDSCOApp = (() => {
           </div>
         </details>
       `;
+
+      const monoBtn = document.getElementById("modalMonographBtn");
+      if (monoBtn && dec.canonical_drug_uid) {
+        monoBtn.addEventListener("click", () => {
+          backdrop.classList.add("hidden");
+          openDrugMonograph(dec.canonical_drug_uid);
+        });
+      }
 
       document.getElementById("modalTimelineBtn").addEventListener("click", () => {
         backdrop.classList.add("hidden");
@@ -399,7 +438,13 @@ window.CDSCOApp = (() => {
         settled = true;
         controller.abort();
         try {
-          const fastRes = await CDSCOApi.askChat(q, confirmNorm, false);
+          const fastRes = await CDSCOApi.askChat(
+            q,
+            confirmNorm,
+            false,
+            null,
+            drawerDrugContext ? { drug_id: drawerDrugContext.drugId } : {}
+          );
           drawerHistory[loadingIdx] = { role: "bot", data: fastRes };
         } catch (err2) {
           drawerHistory[loadingIdx] = {
@@ -418,7 +463,13 @@ window.CDSCOApp = (() => {
 
       const timer = setTimeout(fallbackToLocal, 24000);
       try {
-        const res = await CDSCOApi.askChat(q, confirmNorm, true, controller.signal);
+        const res = await CDSCOApi.askChat(
+          q,
+          confirmNorm,
+          true,
+          controller.signal,
+          drawerDrugContext ? { drug_id: drawerDrugContext.drugId } : {}
+        );
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -433,9 +484,63 @@ window.CDSCOApp = (() => {
       }
     }
 
+    const scopeBar = document.getElementById("chatDrugScopeBar");
+    const chipsBox = document.getElementById("chatDrawerChips");
+    const DEFAULT_CHIPS_HTML = chipsBox ? chipsBox.innerHTML : "";
+
+    function syncDrawerScopeUi() {
+      if (!scopeBar) return;
+      if (drawerDrugContext) {
+        scopeBar.classList.remove("hidden");
+        scopeBar.innerHTML = `
+          <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:6px;">
+            <span class="text-xs"><strong>Drug context:</strong> ${esc(drawerDrugContext.drugName)}</span>
+            <button class="btn btn-outline btn-xs" id="clearDrawerScopeBtn">Clear</button>
+          </div>`;
+        const clr = document.getElementById("clearDrawerScopeBtn");
+        if (clr) {
+          clr.addEventListener("click", () => {
+            drawerDrugContext = null;
+            syncDrawerScopeUi();
+          });
+        }
+        if (chipsBox) {
+          chipsBox.innerHTML = [
+            "Is this approved for human or veterinary use?",
+            "What strengths and indications are approved?",
+            "Why was a manufacturer proposal not recommended?",
+            "What changed since 2020?",
+          ]
+            .map((q) => `<button class="tab-chip" data-q="${esc(q)}">${esc(q)}</button>`)
+            .join("");
+          chipsBox.querySelectorAll("button").forEach((btn) =>
+            btn.addEventListener("click", () => askDrawer(btn.getAttribute("data-q")))
+          );
+        }
+      } else {
+        scopeBar.classList.add("hidden");
+        scopeBar.innerHTML = "";
+        if (chipsBox) {
+          chipsBox.innerHTML = DEFAULT_CHIPS_HTML;
+          chipsBox.querySelectorAll("button").forEach((btn) =>
+            btn.addEventListener("click", () => askDrawer(btn.getAttribute("data-q")))
+          );
+        }
+      }
+    }
+
+    openDrawerScopedFn = () => {
+      drawer.classList.remove("hidden");
+      fab.classList.add("hidden");
+      syncDrawerScopeUi();
+      refreshDrawerStatus();
+      inputEl.focus();
+    };
+
     fab.addEventListener("click", () => {
       drawer.classList.remove("hidden");
       fab.classList.add("hidden");
+      syncDrawerScopeUi();
       refreshDrawerStatus();
       inputEl.focus();
     });
@@ -551,7 +656,21 @@ window.CDSCOApp = (() => {
       if (e.target.id === "decisionModalBackdrop") closeModal();
     });
 
-    navigate("overview");
+    window.addEventListener("popstate", () => {
+      const m = window.location.pathname.match(/^\/drugs\/([^/]+)$/);
+      if (m) {
+        openDrugMonograph(decodeURIComponent(m[1]), { skipHistory: true });
+      } else {
+        navigate("overview", { skipHistory: true });
+      }
+    });
+
+    const initialDrugMatch = window.location.pathname.match(/^\/drugs\/([^/]+)$/);
+    if (initialDrugMatch) {
+      openDrugMonograph(decodeURIComponent(initialDrugMatch[1]), { skipHistory: true });
+    } else {
+      navigate("overview", { skipHistory: true });
+    }
     // On every page load/refresh, check for newly published CDSCO PDFs & URLs if >= 15 min since last check
     CDSCOApi.checkUpdatesIfStale(15).catch(() => {}).finally(() => pollUpdateStatus());
   }
@@ -561,5 +680,5 @@ window.CDSCOApp = (() => {
   } else {
     init();
   }
-  return { navigate, openDecisionModal, pollUpdateStatus };
+  return { navigate, openDrugMonograph, openDrugAssistant, openDecisionModal, pollUpdateStatus };
 })();

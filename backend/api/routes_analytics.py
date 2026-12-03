@@ -584,12 +584,28 @@ def list_committees_with_coverage(request: Request):
 def list_manufacturers(
     request: Request,
     q: str = Query(""),
+    intended_use: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
 ):
     db = request.app.state.db
     with db.read_connection() as conn:
-        where = "WHERE LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'" if q.strip() else ""
-        params = [q.strip()] if q.strip() else []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if q.strip():
+            clauses.append("LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'")
+            params.append(q.strip())
+        iu = (intended_use or "").strip().upper()
+        join_extra = ""
+        if iu and iu not in ("ALL", "ANY"):
+            if iu == "HUMAN":
+                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')"
+            elif iu == "VETERINARY":
+                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')"
+            else:
+                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) = ?"
+                params.insert(0, iu)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        having = "HAVING COUNT(d.id) > 0" if join_extra else ""
         rows = conn.execute(
             f"""
             SELECT m.id, m.canonical_name, m.location,
@@ -597,9 +613,10 @@ def list_manufacturers(
                    MAX(d.meeting_date) AS latest_meeting_date,
                    GROUP_CONCAT(DISTINCT d.committee_name) AS committees
             FROM manufacturers m
-            LEFT JOIN decisions d ON d.manufacturer_id = m.id
+            LEFT JOIN decisions d ON d.manufacturer_id = m.id{join_extra}
             {where}
             GROUP BY m.id
+            {having}
             ORDER BY decision_count DESC, m.canonical_name ASC
             LIMIT ?
             """,
@@ -613,42 +630,71 @@ def list_all_drugs(
     request: Request,
     q: str = Query(""),
     letter: str = Query("", description="Optional A-Z initial letter filter"),
+    drug_type: str = Query("all", description="all|single|fdc"),
+    intended_use: str = Query("all", description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     limit: int = Query(500, ge=1, le=2000),
 ):
-    """Return all indexed drugs/products in the database for featured browsing & search."""
+    """Return canonical deduplicated drugs/FDCs in the database for A-Z browsing & search."""
     db = request.app.state.db
-    where = ["d.drug_name IS NOT NULL", "TRIM(d.drug_name) != ''"]
+    where = ["d.stable_uid IS NOT NULL", "COALESCE(d.total_records, 0) > 0"]
     params: list = []
 
     if q.strip():
-        where.append("(LOWER(d.drug_name) LIKE '%' || LOWER(?) || '%' OR LOWER(COALESCE(d.active_ingredients_text,'')) LIKE '%' || LOWER(?) || '%')")
+        where.append(
+            "(LOWER(d.canonical_name) LIKE '%' || LOWER(?) || '%' "
+            "OR LOWER(COALESCE(d.composition_signature,'')) LIKE '%' || LOWER(?) || '%')"
+        )
         params.extend([q.strip(), q.strip()])
     if letter.strip() and len(letter.strip()) == 1:
         lt = letter.strip().upper()
         if lt == "#":
-            where.append("SUBSTR(UPPER(TRIM(d.drug_name)), 1, 1) NOT BETWEEN 'A' AND 'Z'")
+            where.append("SUBSTR(UPPER(TRIM(d.canonical_name)), 1, 1) NOT BETWEEN 'A' AND 'Z'")
         else:
-            where.append("UPPER(TRIM(d.drug_name)) LIKE ? || '%'")
+            where.append("UPPER(TRIM(d.canonical_name)) LIKE ? || '%'")
             params.append(lt)
+    dt = (drug_type or "all").strip().lower()
+    if dt in ("single", "single_salt", "single_ingredient"):
+        where.append("d.is_fdc = 0")
+    elif dt == "fdc":
+        where.append("d.is_fdc = 1")
+    iu = (intended_use or "all").strip().upper()
+    if iu and iu not in ("ALL", "ANY"):
+        if iu == "HUMAN":
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')")
+        elif iu == "VETERINARY":
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')")
+        else:
+            where.append("UPPER(COALESCE(d.intended_use_summary, 'UNSPECIFIED')) = ?")
+            params.append(iu)
 
     with db.read_connection() as conn:
         total_all = conn.execute(
-            "SELECT COUNT(DISTINCT LOWER(TRIM(drug_name))) AS c FROM decisions WHERE drug_name IS NOT NULL AND TRIM(drug_name) != ''"
+            "SELECT COUNT(*) AS c FROM drugs WHERE stable_uid IS NOT NULL AND COALESCE(total_records, 0) > 0"
         ).fetchone()["c"]
         rows = conn.execute(
             f"""
-            SELECT TRIM(d.drug_name) AS drug_name,
-                   MAX(d.is_fdc) AS is_fdc,
-                   MAX(d.brand_name) AS brand_name,
-                   COUNT(d.id) AS decision_count,
-                   COUNT(DISTINCT d.manufacturer_id) AS manufacturer_count,
-                   MAX(d.meeting_date) AS latest_meeting_date,
-                   GROUP_CONCAT(DISTINCT c.code) AS committees
-            FROM decisions d
-            LEFT JOIN committees c ON c.id = d.committee_id
+            SELECT d.id AS drug_id,
+                   d.stable_uid,
+                   d.canonical_name AS drug_name,
+                   d.canonical_name,
+                   d.is_fdc,
+                   d.ingredient_count,
+                   d.brand_name,
+                   d.total_records AS decision_count,
+                   d.official_approval_count,
+                   d.committee_rec_count,
+                   d.prohibition_count,
+                   d.restriction_count,
+                   d.manufacturer_count,
+                   d.earliest_event_date,
+                   d.latest_event_date AS latest_meeting_date,
+                   d.human_status,
+                   d.veterinary_status,
+                   d.intended_use_summary,
+                   d.status_badges_json
+            FROM drugs d
             WHERE {' AND '.join(where)}
-            GROUP BY LOWER(TRIM(d.drug_name))
-            ORDER BY decision_count DESC, LOWER(TRIM(d.drug_name)) ASC
+            ORDER BY d.total_records DESC, LOWER(d.canonical_name) ASC
             LIMIT ?
             """,
             [*params, limit],
@@ -668,6 +714,7 @@ def list_inferred_approvals(
     drug_type: str = Query("all", description="all|single_salt|fdc"),
     q: str = Query(""),
     committee: str | None = Query(None),
+    intended_use: str = Query("all", description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     sort: str = Query("newest"),
     limit: int = Query(500, ge=1, le=2000),
 ):
@@ -678,6 +725,7 @@ def list_inferred_approvals(
         drug_type=drug_type,
         query=q,
         committee=committee,
+        intended_use=intended_use,
         sort=sort,
         limit=limit,
     )
@@ -689,6 +737,7 @@ def list_regulatory_restrictions(
     category: str = Query("all", description="all|banned_sale|restricted_use|schedule_control|adr_safety|committee_prohibition"),
     drug_type: str = Query("all", description="all|single_salt|fdc"),
     q: str = Query(""),
+    intended_use: str = Query("all", description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     sort: str = Query("newest"),
     limit: int = Query(500, ge=1, le=2000),
 ):
@@ -698,6 +747,7 @@ def list_regulatory_restrictions(
         category=category,
         drug_type=drug_type,
         query=q,
+        intended_use=intended_use,
         sort=sort,
         limit=limit,
     )

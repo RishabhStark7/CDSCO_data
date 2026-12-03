@@ -14,6 +14,8 @@ class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1)
     confirm_normalized: bool = Field(False)
     use_llm: bool = Field(True)
+    drug_id: str | None = Field(None, description="Optional canonical drug ID or stable_uid to scope retrieval strictly to that drug")
+    intended_use: str | None = Field(None, description="Optional intended-use filter (HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED)")
 
 
 @router.get("/status")
@@ -29,4 +31,6 @@ def ask_chatbot(request: Request, payload: ChatRequest):
         question=payload.question,
         confirm_normalized=payload.confirm_normalized,
         use_llm=payload.use_llm,
+        drug_id=payload.drug_id,
+        intended_use=payload.intended_use,
     )

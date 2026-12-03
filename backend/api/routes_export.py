@@ -19,7 +19,12 @@ from backend.search.restriction_intelligence import list_all_restrictions
 router = APIRouter(prefix="/api/export", tags=["export"])
 
 EXPORT_COLUMNS: list[tuple[str, str]] = [
+    ("canonical_drug_uid", "Canonical Drug ID"),
+    ("canonical_drug_name", "Canonical Drug / FDC"),
     ("stable_uid", "Decision ID"),
+    ("intended_use_category", "Intended Use"),
+    ("target_species", "Target Species"),
+    ("intended_use_evidence", "Intended Use Evidence"),
     ("meeting_date", "Meeting Date"),
     ("publication_date", "Publication Date"),
     ("committee_name", "Committee"),
@@ -63,6 +68,7 @@ def _fetch_export_rows(
     date_from: str | None,
     date_to: str | None,
     classification: str | None,
+    intended_use: str | None,
     sort: str,
     confirm_normalized: bool,
 ) -> list[dict[str, Any]]:
@@ -76,6 +82,7 @@ def _fetch_export_rows(
         date_from=date_from,
         date_to=date_to,
         classification=classification,
+        intended_use=intended_use,
         sort=sort,
         confirm_normalized=confirm_normalized,
         limit=10000,
@@ -98,11 +105,12 @@ def export_csv(
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
     classification: str | None = Query(None),
+    intended_use: str | None = Query(None),
     sort: str = Query("newest"),
     confirm_normalized: bool = Query(False),
 ):
     rows = _fetch_export_rows(
-        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, sort, confirm_normalized
+        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, intended_use, sort, confirm_normalized
     )
     df = pd.DataFrame(rows, columns=[label for _, label in EXPORT_COLUMNS])
     buf = io.StringIO()
@@ -128,11 +136,12 @@ def export_xlsx(
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
     classification: str | None = Query(None),
+    intended_use: str | None = Query(None),
     sort: str = Query("newest"),
     confirm_normalized: bool = Query(False),
 ):
     rows = _fetch_export_rows(
-        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, sort, confirm_normalized
+        request, q, mode, committee, subdivision, manufacturer, date_from, date_to, classification, intended_use, sort, confirm_normalized
     )
 
     wb = Workbook()
@@ -197,9 +206,10 @@ def export_approved_signals_xlsx(
     drug_type: str = Query("all"),
     q: str = Query(""),
     committee: str | None = Query(None),
+    intended_use: str = Query("all"),
 ):
     data = list_all_approval_evidence(
-        request.app.state.db, signal_filter=signal, drug_type=drug_type, query=q, committee=committee, limit=10000
+        request.app.state.db, signal_filter=signal, drug_type=drug_type, query=q, committee=committee, intended_use=intended_use, limit=10000
     )
     wb = Workbook()
     ws = wb.active
@@ -208,6 +218,8 @@ def export_approved_signals_xlsx(
         "Approval / Meeting Date",
         "Source / Committee",
         "Type (Single Salt / FDC)",
+        "Intended Use",
+        "Target Species",
         "Drug / Salt",
         "Active Ingredients",
         "Strength / Dosage",
@@ -232,6 +244,8 @@ def export_approved_signals_xlsx(
             r.get("meeting_date") or "",
             r.get("committee_name") or "",
             sig.get("drug_type_label") or ("FDC" if r.get("is_fdc") else "Single Salt"),
+            r.get("intended_use_category") or "UNSPECIFIED",
+            r.get("target_species") or "",
             r.get("drug_name") or "",
             r.get("active_ingredients_text") or "",
             " ".join(x for x in (r.get("strength"), r.get("dosage_form")) if x),
@@ -266,9 +280,10 @@ def export_restrictions_xlsx(
     category: str = Query("all"),
     drug_type: str = Query("all"),
     q: str = Query(""),
+    intended_use: str = Query("all"),
 ):
     data = list_all_restrictions(
-        request.app.state.db, category=category, drug_type=drug_type, query=q, limit=10000
+        request.app.state.db, category=category, drug_type=drug_type, query=q, intended_use=intended_use, limit=10000
     )
     wb = Workbook()
     ws = wb.active
@@ -278,6 +293,8 @@ def export_restrictions_xlsx(
         "Category",
         "Gazette / Ref No.",
         "Type (Single Salt / FDC)",
+        "Intended Use",
+        "Target Species",
         "Drug / Formulation",
         "Active Ingredients",
         "Restriction / Ban Basis",
@@ -302,6 +319,8 @@ def export_restrictions_xlsx(
             sig.get("category_label") or "",
             sig.get("gazette_number") or r.get("application_number") or "",
             sig.get("drug_type_label") or ("FDC" if r.get("is_fdc") else "Single Salt"),
+            r.get("intended_use_category") or "UNSPECIFIED",
+            r.get("target_species") or "",
             r.get("drug_name") or "",
             r.get("active_ingredients_text") or "",
             sig.get("restriction_basis") or "",

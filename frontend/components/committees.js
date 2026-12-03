@@ -8,6 +8,13 @@ window.CommitteesView = (() => {
     const data = await CDSCOApi.getCommittees();
 
     container.innerHTML = `
+      <div class="stack">
+        <div class="card card-compact">
+          <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+            <div class="text-sm secondary">Filter committee browse &amp; Excel exports by intended use</div>
+            ${DrugMonographView.intendedUseSelectHtml("commIntendedUse", "all", "width:170px;")}
+          </div>
+        </div>
       <div class="grid-2">
         ${data.committees
           .map(
@@ -43,13 +50,16 @@ window.CommitteesView = (() => {
           )
           .join("")}
       </div>
+      </div>
     `;
 
+    const commIuEl = document.getElementById("commIntendedUse");
     container.querySelectorAll("[data-browse-comm]").forEach((el) => {
       el.addEventListener("click", () => {
         const comm = el.getAttribute("data-browse-comm");
         const sub = el.getAttribute("data-browse-sub") || "";
-        window.CDSCOApp.navigate("search", { query: "", filters: { committee: comm, subdivision: sub } });
+        const iu = commIuEl ? commIuEl.value : "all";
+        window.CDSCOApp.navigate("search", { query: "", filters: { committee: comm, subdivision: sub, intended_use: iu } });
       });
     });
   }

@@ -523,9 +523,12 @@ class DatabaseManager:
             conn.close()
 
     def initialize(self) -> None:
-        """Create schema tables, indexes, FTS5 tables, and seed core reference data."""
+        """Create schema tables, indexes, FTS5 tables, run idempotent v2 schema extension, and seed core reference data."""
+        from backend.database.migrations import ensure_v2_schema
+
         with self.transaction() as conn:
             conn.executescript(SCHEMA_SQL)
+            ensure_v2_schema(conn)
             self._seed_committees(conn)
             self._seed_ingredients(conn)
             self._seed_version_and_prefs(conn)

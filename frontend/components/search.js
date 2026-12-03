@@ -1,481 +1,471 @@
-/* Search and A-Z Directory — Quiet Graphite Controls, Collapsible Filter Panel */
+/* Drug-Centric Search & A-Z Directory — Drugs & FDCs (Default) | Individual Regulatory Records | All Drugs A-Z */
 
 window.SearchView = (() => {
   const esc = window.CDSCOCharts.esc;
-  let state = {
-    q: "",
+
+  let activeTab = "drugs"; // drugs (default) | records | az
+  let azState = { letter: "", q: "", drug_type: "all", intended_use: "all", sort: "alpha" };
+
+  let lastState = {
+    query: "",
     mode: "auto",
     committee: "",
     subdivision: "",
     manufacturer: "",
+    classification: "",
     date_from: "",
     date_to: "",
-    classification: "",
+    intended_use: "all",
+    drug_type: "all",
     sort: "newest",
-    confirm_normalized: false,
-    activeCategoryTab: "all",
-    activeViewTab: "results",
-    filtersOpen: false,
-    drugDirectoryLetter: "",
-    drugDirectoryFilter: "",
   };
-  let filterOptions = null;
 
-  function classBadge(cls) {
-    const c = (cls || "").toLowerCase();
-    if (c.includes("prohibition") || c.includes("not recommended")) return "negative";
-    if (c.includes("approval") || c.includes("permission") || c.includes("clinical trial recommended")) return "positive";
-    if (c.includes("revised") || c.includes("additional") || c.includes("deferred") || c.includes("further") || c.includes("referred")) return "warn";
-    return "";
-  }
-
-  function hasActiveFilters() {
-    return Boolean(
-      state.mode !== "auto" ||
-      state.committee ||
-      state.subdivision ||
-      state.classification ||
-      state.manufacturer ||
-      state.date_from ||
-      state.date_to
-    );
-  }
-
-  function renderExternalSearchBlock(ext, isZeroResult) {
+  function renderExternalSearchBlock(ext, showNotice = true) {
     if (!ext) return "";
-    if (isZeroResult) {
-      return `
-        <div class="notice-well">
-          <div style="font-weight:500;margin-bottom:12px;">No matching local CDSCO records found</div>
-          <div class="row-wrap">
-            <a class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer" href="${esc(ext.google_search.url)}">Search Google</a>
-            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener noreferrer" href="${esc(ext.cdsco_search.url)}">Search CDSCO</a>
-          </div>
-        </div>
-      `;
-    }
     return `
-      <div class="row-wrap" style="justify-content:flex-end;gap:8px;margin-top:16px;">
-        <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.google_search.url)}">Search Google</a>
-        <a class="btn btn-outline btn-xs" target="_blank" rel="noopener noreferrer" href="${esc(ext.cdsco_search.url)}">Search CDSCO</a>
-      </div>
-    `;
-  }
-
-  function renderCards(rows) {
-    if (!rows || !rows.length) return "";
-    return `<div class="decision-grid">${rows.map((r) => OverviewView.renderDecisionCard(r)).join("")}</div>`;
-  }
-
-  async function loadAllDrugsDirectory(dirBodyEl, onSelectDrug) {
-    dirBodyEl.innerHTML = `<div class="loading-box">Loading drugs</div>`;
-    try {
-      const data = await CDSCOApi.getDrugs({
-        q: state.drugDirectoryFilter,
-        letter: state.drugDirectoryLetter,
-        limit: 600,
-      });
-      if (!data.drugs.length) {
-        dirBodyEl.innerHTML = `<div class="muted text-sm" style="padding:12px 0;">No drugs match this filter</div>`;
-        return;
-      }
-      dirBodyEl.innerHTML = `
-        <div class="drug-chip-grid">
-          ${data.drugs
-            .map(
-              (d) => `
-            <button class="drug-chip-card" data-pick-drug="${esc(d.drug_name)}" title="${esc(d.drug_name)}">
-              <div class="drug-chip-name">${esc(d.drug_name)}</div>
-              <div class="drug-chip-meta">${esc(d.committees || "CDSCO")}${d.latest_meeting_date ? " &middot; " + esc(d.latest_meeting_date) : ""}</div>
-            </button>`
-            )
-            .join("")}
+      <div class="notice-well" style="margin-top:12px;">
+        ${
+          showNotice
+            ? `<div style="font-weight:500;color:var(--text-primary);margin-bottom:4px;">No matching records found in the currently indexed CDSCO database.</div>
+               <div class="text-xs muted" style="margin-bottom:10px;">Absence of indexed records does not confirm absence of approval, rejection, or prohibition.</div>`
+            : ""
+        }
+        <div class="row-wrap" style="gap:8px;">
+          <a class="btn btn-primary btn-sm" href="${esc(ext.google_search.url)}" target="_blank" rel="noopener noreferrer">Search Google</a>
+          <a class="btn btn-outline btn-sm" href="${esc(ext.cdsco_search.url)}" target="_blank" rel="noopener noreferrer">Search CDSCO website</a>
         </div>
-      `;
-      dirBodyEl.querySelectorAll("[data-pick-drug]").forEach((btn) => {
-        btn.addEventListener("click", () => onSelectDrug(btn.getAttribute("data-pick-drug")));
-      });
-    } catch (err) {
-      dirBodyEl.innerHTML = `<div class="alert alert-danger text-sm">${esc(err.message)}</div>`;
-    }
+      </div>`;
   }
 
-  async function runSearch(resultsEl) {
-    resultsEl.innerHTML = `<div class="loading-box">Searching records</div>`;
-    const params = {
-      q: state.q,
-      mode: state.mode,
-      committee: state.committee,
-      subdivision: state.subdivision,
-      manufacturer: state.manufacturer,
-      date_from: state.date_from,
-      date_to: state.date_to,
-      classification: state.classification,
-      sort: state.sort,
-      confirm_normalized: state.confirm_normalized ? "true" : "",
-      limit: state.limit || 500,
-    };
+  async function render(container, initial = {}) {
+    if (initial.query !== undefined) lastState.query = initial.query;
+    if (initial.tab) activeTab = initial.tab;
+    if (initial.filters) Object.assign(lastState, initial.filters);
 
-    try {
-      const data = await CDSCOApi.search(params);
-
-      if (data.status === "confirmation_required") {
-        resultsEl.innerHTML = `
-          <div class="card">
-            <div class="notice-well" style="margin-bottom:16px;">
-              <div style="font-weight:500;margin-bottom:8px;">Confirm ingredients</div>
-              <div class="text-sm secondary" style="margin-bottom:12px;">${esc(data.message)}</div>
-              <button class="btn btn-primary btn-sm" id="confirmNormBtn">Search ${esc(data.normalized_interpretation)}</button>
-            </div>
-            ${renderExternalSearchBlock(data.external_search, false)}
-          </div>
-        `;
-        document.getElementById("confirmNormBtn").addEventListener("click", () => {
-          state.confirm_normalized = true;
-          runSearch(resultsEl);
-        });
-        return;
-      }
-
-      const headerInfo = `
-        <div class="row-wrap" style="justify-content:space-between;margin-bottom:16px;">
-          <div class="text-sm muted tabular">${data.total.toLocaleString()} result${data.total === 1 ? "" : "s"}${state.q ? ` for <span style="color:var(--text-primary);font-weight:500;">${esc(state.q)}</span>` : ""}</div>
-          <div class="row-wrap">
-            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("xlsx", params)}">Excel</a>
-            <a class="btn btn-outline btn-xs" href="${CDSCOApi.exportUrl("csv", params)}">CSV</a>
-          </div>
-        </div>
-      `;
-
-      let categoryTabsHtml = "";
-      let rowsToShow = data.results;
-      if (data.effective_mode === "single_ingredient" && data.categories && Object.keys(data.categories).length) {
-        const cats = data.categories;
-        const tabDefs = [
-          { id: "all", label: "All" },
-          { id: "exact_single_ingredient", label: "Single drug" },
-          { id: "fdcs_containing_ingredient", label: "FDCs" },
-          { id: "synonym_matches", label: "Synonyms" },
-        ].filter((t) => t.id === "all" || (cats[t.id] && cats[t.id].length > 0));
-        if (tabDefs.length > 1) {
-          categoryTabsHtml = `
-            <div class="tab-strip" id="catTabs" style="margin-bottom:16px;">
-              ${tabDefs
-                .map((t) => `<button class="tab-chip ${state.activeCategoryTab === t.id ? "active" : ""}" data-cat="${t.id}">${esc(t.label)}</button>`)
-                .join("")}
-            </div>
-          `;
-        }
-        if (state.activeCategoryTab !== "all" && cats[state.activeCategoryTab]) {
-          rowsToShow = cats[state.activeCategoryTab];
-        }
-      }
-
-      let unextractedHtml = "";
-      if (data.unextracted_document_matches && data.unextracted_document_matches.length) {
-        unextractedHtml = `
-          <div class="notice-well" style="margin-bottom:16px;">
-            <div style="font-weight:500;margin-bottom:8px;">Matching PDFs pending extraction</div>
-            <div class="stack-sm">
-              ${data.unextracted_document_matches
-                .map(
-                  (u) => `
-                <div class="row-wrap" style="justify-content:space-between;background:var(--bg-card);padding:8px 12px;border-radius:8px;border:1px solid var(--hairline);">
-                  <div class="text-xs">
-                    <div style="font-weight:500;color:var(--text-primary);">${esc(u.title)}</div>
-                    <div class="muted">${esc(u.committee_code || "")}${u.meeting_date ? " &middot; " + esc(u.meeting_date) : ""}</div>
-                  </div>
-                  <div class="row-wrap">
-                    <button class="btn btn-primary btn-xs" data-extract-doc="${u.id}">Extract</button>
-                    ${u.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(u.source_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
-                  </div>
-                </div>`
-                )
-                .join("")}
-            </div>
-          </div>
-        `;
-      }
-
-      let bodyHtml = "";
-      if (data.total === 0) {
-        bodyHtml = unextractedHtml + renderExternalSearchBlock(data.external_search, true);
-      } else if (data.effective_mode === "strict_fdc" && data.fdc_groups) {
-        const g = data.fdc_groups;
-        if (g.exact && g.exact.length) {
-          bodyHtml += `<div class="field-label" style="margin:8px 0 12px;">Exact combination</div>` + renderCards(g.exact);
-        }
-        if (g.superset_plus_one && g.superset_plus_one.length) {
-          bodyHtml += `<div class="field-label" style="margin:20px 0 12px;">Larger combinations</div>` + renderCards(g.superset_plus_one);
-        }
-        if (g.superset_plus_multiple && g.superset_plus_multiple.length) {
-          bodyHtml += `<div class="field-label" style="margin:20px 0 12px;">Multi-ingredient combinations</div>` + renderCards(g.superset_plus_multiple);
-        }
-        bodyHtml += unextractedHtml + renderExternalSearchBlock(data.external_search, false);
-      } else {
-        bodyHtml =
-          unextractedHtml +
-          (rowsToShow.length
-            ? renderCards(rowsToShow)
-            : `<div class="card"><div class="muted text-sm">No records found</div></div>`) +
-          renderExternalSearchBlock(data.external_search, false);
-      }
-
-      const moreBtnHtml =
-        data.total > rowsToShow.length && params.limit < 2000
-          ? `<div style="margin-top:16px;text-align:center;"><button class="btn btn-outline btn-sm" id="loadAllSearchBtn">Load all ${data.total.toLocaleString()} results</button></div>`
-          : "";
-
-      resultsEl.innerHTML = `${headerInfo}${categoryTabsHtml}${bodyHtml}${moreBtnHtml}`;
-
-      const loadAllBtn = document.getElementById("loadAllSearchBtn");
-      if (loadAllBtn) {
-        loadAllBtn.addEventListener("click", () => {
-          state.limit = Math.min(2000, data.total);
-          runSearch(resultsEl);
-        });
-      }
-
-      resultsEl.querySelectorAll("[data-extract-doc]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          btn.disabled = true;
-          btn.textContent = "Extracting";
-          try {
-            await CDSCOApi.extractDocumentNow(Number(btn.getAttribute("data-extract-doc")));
-            runSearch(resultsEl);
-          } catch (_) {
-            btn.disabled = false;
-            btn.textContent = "Retry";
-          }
-        });
-      });
-
-      resultsEl.querySelectorAll("[data-open-dec]").forEach((el) => {
-        el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-open-dec"))));
-      });
-      resultsEl.querySelectorAll("[data-open-timeline]").forEach((el) => {
-        el.addEventListener("click", () => window.CDSCOApp.navigate("timeline", { query: el.getAttribute("data-open-timeline") }));
-      });
-      resultsEl.querySelectorAll("#catTabs button").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.activeCategoryTab = btn.getAttribute("data-cat");
-          runSearch(resultsEl);
-        });
-      });
-    } catch (err) {
-      resultsEl.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
-    }
-  }
-
-  async function render(container, initialQuery = null, initialFilters = null, initialTab = null) {
-    if (initialQuery !== null) {
-      state.q = initialQuery;
-      state.confirm_normalized = false;
-      state.activeCategoryTab = "all";
-      state.activeViewTab = "results";
-      if (!initialFilters) {
-        // Clear any stale collapsed filters when launching a fresh global search
-        state.mode = "auto";
-        state.committee = "";
-        state.subdivision = "";
-        state.manufacturer = "";
-        state.date_from = "";
-        state.date_to = "";
-        state.classification = "";
-      }
-    }
-    if (initialFilters) {
-      Object.assign(state, initialFilters);
-      state.activeViewTab = "results";
-    }
-    if (initialTab) state.activeViewTab = initialTab;
-    if (!filterOptions) filterOptions = await CDSCOApi.getFilterOptions();
-
-    const activeF = hasActiveFilters();
-    const letters = ["", "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","#"];
+    const opts = await CDSCOApi.getFilterOptions();
 
     container.innerHTML = `
       <div class="stack">
+        <!-- 3-Tab Mode Bar (Section 3) -->
         <div class="card card-compact">
-          <div class="row-wrap" style="justify-content:space-between;margin-bottom:16px;">
-            <div class="segmented" id="searchViewSwitch">
-              <button class="seg-btn ${state.activeViewTab === "results" ? "active" : ""}" data-vtab="results">Decisions</button>
-              <button class="seg-btn ${state.activeViewTab === "directory" ? "active" : ""}" data-vtab="directory">All drugs A–Z</button>
+          <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+            <div class="tab-strip" id="searchViewTabs">
+              <button class="tab-chip ${activeTab === "drugs" ? "active" : ""}" data-stab="drugs">Drugs &amp; FDCs</button>
+              <button class="tab-chip ${activeTab === "records" ? "active" : ""}" data-stab="records">Individual regulatory records</button>
+              <button class="tab-chip ${activeTab === "az" ? "active" : ""}" data-stab="az">All drugs A–Z</button>
             </div>
-            <div class="row-wrap">
-              <button class="btn ${activeF ? "btn-primary" : "btn-outline"} btn-sm" id="toggleFiltersBtn">${CDSCOIcons.icon("sliders")}<span>Filters</span></button>
-              ${activeF || state.q ? `<button class="btn btn-ghost btn-sm" id="searchClearBtn">Reset</button>` : ""}
-            </div>
+            <div id="searchExportBar" class="row-wrap" style="gap:6px;"></div>
           </div>
 
-          <div id="searchControlsWrap" class="${state.activeViewTab === "directory" ? "hidden" : ""}">
-            <div class="row-wrap" style="gap:8px;">
-              <input type="text" id="mainSearchInput" class="input" style="flex:1;"
-                value="${esc(state.q)}"
-                placeholder="Search drug, FDC (A + B), or manufacturer" autocomplete="off" />
-              <select id="fltSort" class="select" style="width:140px;">
-                <option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest</option>
-                <option value="oldest" ${state.sort === "oldest" ? "selected" : ""}>Oldest</option>
-              </select>
-              <button class="btn btn-primary" id="searchSubmitBtn">Search</button>
-            </div>
-
-            <div id="filterDrawer" class="filter-drawer ${state.filtersOpen ? "" : "hidden"}">
-              <div class="filter-grid">
-                <div>
-                  <label class="field-label">Mode</label>
-                  <select id="fltMode" class="select">
-                    <option value="auto" ${state.mode === "auto" ? "selected" : ""}>Drug / FDC</option>
-                    <option value="exact_fdc" ${state.mode === "exact_fdc" ? "selected" : ""}>Strict FDC</option>
-                    <option value="manufacturer" ${state.mode === "manufacturer" ? "selected" : ""}>Manufacturer</option>
-                    <option value="brand" ${state.mode === "brand" ? "selected" : ""}>Brand</option>
-                    <option value="full_text" ${state.mode === "full_text" ? "selected" : ""}>Full text</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label">Committee</label>
-                  <select id="fltCommittee" class="select">
-                    <option value="">All committees</option>
-                    ${filterOptions.committees.map((c) => `<option value="${esc(c.code)}" ${state.committee === c.code ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label">Subdivision</label>
-                  <select id="fltSubdiv" class="select">
-                    <option value="">All subdivisions</option>
-                    ${filterOptions.subdivisions.map((s) => `<option value="${esc(s.name)}" ${state.subdivision === s.name ? "selected" : ""}>${esc(s.name.replace(/^SEC\s*/i, ""))}</option>`).join("")}
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label">Outcome</label>
-                  <select id="fltClass" class="select">
-                    <option value="">All outcomes</option>
-                    ${filterOptions.classifications.map((c) => `<option value="${esc(c)}" ${state.classification === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label">Manufacturer</label>
-                  <input type="text" id="fltMfr" class="input" value="${esc(state.manufacturer)}" placeholder="Company name" />
-                </div>
-                <div>
-                  <label class="field-label">From date</label>
-                  <input type="date" id="fltDateFrom" class="input" value="${esc(state.date_from)}" />
-                </div>
-                <div>
-                  <label class="field-label">To date</label>
-                  <input type="date" id="fltDateTo" class="input" value="${esc(state.date_to)}" />
-                </div>
-                <div style="display:flex;align-items:flex-end;">
-                  <button class="btn btn-primary" id="applyFiltersBtn" style="width:100%;">Apply</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div id="dirControlsWrap" class="${state.activeViewTab === "directory" ? "" : "hidden"}">
-            <div class="row-wrap" style="margin-bottom:12px;">
-              <input type="text" id="dirFilterInput" class="input" style="max-width:320px;"
-                value="${esc(state.drugDirectoryFilter)}" placeholder="Filter drugs" />
-            </div>
-            <div class="az-bar" id="azBar">
-              ${letters.map((l) => `<button class="az-btn ${state.drugDirectoryLetter === l ? "active" : ""}" data-az="${l}">${l || "All"}</button>`).join("")}
-            </div>
-            <div id="allDrugsBody"></div>
-          </div>
+          <div id="searchControlsSlot"></div>
         </div>
 
-        <div id="searchResultsArea" class="${state.activeViewTab === "directory" ? "hidden" : ""}"></div>
+        <div id="searchNotice"></div>
+        <div id="searchResultMeta" class="text-sm secondary" style="font-weight:500;"></div>
+        <div id="searchResultsArea"></div>
       </div>
     `;
 
-    const inputEl = document.getElementById("mainSearchInput");
-    const resultsEl = document.getElementById("searchResultsArea");
-    const dirBody = document.getElementById("allDrugsBody");
-    const filterDrawer = document.getElementById("filterDrawer");
-    const toggleFiltersBtn = document.getElementById("toggleFiltersBtn");
+    const controlsSlot = document.getElementById("searchControlsSlot");
+    const resultsArea = document.getElementById("searchResultsArea");
+    const noticeArea = document.getElementById("searchNotice");
+    const metaArea = document.getElementById("searchResultMeta");
+    const exportBar = document.getElementById("searchExportBar");
 
-    const syncFiltersAndSearch = () => {
-      state.q = inputEl.value.trim();
-      state.mode = document.getElementById("fltMode").value;
-      state.committee = document.getElementById("fltCommittee").value;
-      state.subdivision = document.getElementById("fltSubdiv").value;
-      state.classification = document.getElementById("fltClass").value;
-      state.sort = document.getElementById("fltSort").value;
-      state.manufacturer = document.getElementById("fltMfr").value.trim();
-      state.date_from = document.getElementById("fltDateFrom").value;
-      state.date_to = document.getElementById("fltDateTo").value;
-      state.confirm_normalized = false;
-      state.activeCategoryTab = "all";
-      toggleFiltersBtn.className = `btn ${hasActiveFilters() ? "btn-primary" : "btn-outline"} btn-sm`;
-      runSearch(resultsEl);
-    };
-
-    const pickDrugFromDirectory = (drugName) => {
-      state.q = drugName;
-      state.mode = "auto";
-      state.activeViewTab = "results";
-      render(container, drugName);
-    };
-
-    document.querySelectorAll("#searchViewSwitch button").forEach((btn) => {
+    document.querySelectorAll("#searchViewTabs button").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.activeViewTab = btn.getAttribute("data-vtab");
-        render(container);
-      });
-    });
-
-    toggleFiltersBtn.addEventListener("click", () => {
-      state.filtersOpen = !state.filtersOpen;
-      filterDrawer.classList.toggle("hidden", !state.filtersOpen);
-    });
-
-    const clearBtn = document.getElementById("searchClearBtn");
-    if (clearBtn) {
-      clearBtn.addEventListener("click", () => {
-        state = {
-          q: "", mode: "auto", committee: "", subdivision: "", manufacturer: "",
-          date_from: "", date_to: "", classification: "", sort: "newest",
-          confirm_normalized: false, activeCategoryTab: "all",
-          activeViewTab: state.activeViewTab, filtersOpen: false,
-          drugDirectoryLetter: "", drugDirectoryFilter: "",
-        };
-        render(container);
-      });
-    }
-
-    document.getElementById("searchSubmitBtn").addEventListener("click", syncFiltersAndSearch);
-    document.getElementById("applyFiltersBtn").addEventListener("click", () => {
-      state.filtersOpen = false;
-      filterDrawer.classList.add("hidden");
-      syncFiltersAndSearch();
-    });
-    inputEl.addEventListener("keydown", (e) => { if (e.key === "Enter") syncFiltersAndSearch(); });
-    document.getElementById("fltSort").addEventListener("change", syncFiltersAndSearch);
-
-    document.querySelectorAll("#azBar button").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.drugDirectoryLetter = btn.getAttribute("data-az");
-        document.querySelectorAll("#azBar button").forEach((b) => b.classList.remove("active"));
+        activeTab = btn.getAttribute("data-stab") || "drugs";
+        document.querySelectorAll("#searchViewTabs button").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
-        loadAllDrugsDirectory(dirBody, pickDrugFromDirectory);
+        mountControlsAndRun();
       });
     });
 
-    let dirTimer = null;
-    document.getElementById("dirFilterInput").addEventListener("input", (e) => {
-      clearTimeout(dirTimer);
-      dirTimer = setTimeout(() => {
-        state.drugDirectoryFilter = e.target.value.trim();
-        loadAllDrugsDirectory(dirBody, pickDrugFromDirectory);
-      }, 180);
-    });
-
-    if (state.activeViewTab === "directory") {
-      await loadAllDrugsDirectory(dirBody, pickDrugFromDirectory);
-    } else {
-      await runSearch(resultsEl);
+    function mountControlsAndRun() {
+      noticeArea.innerHTML = "";
+      metaArea.innerHTML = "";
+      if (activeTab === "az") {
+        exportBar.innerHTML = "";
+        renderAZControls();
+        loadAZ();
+      } else {
+        renderSearchControls();
+        runSearch(false);
+      }
     }
+
+    function renderSearchControls() {
+      controlsSlot.innerHTML = `
+        <div class="row-wrap" style="gap:8px;align-items:stretch;">
+          <div style="position:relative;flex:1;min-width:260px;">
+            <input type="text" id="srchQuery" class="input"
+              value="${esc(lastState.query)}"
+              placeholder="Drug, single salt, FDC (e.g. Ceftriaxone + Sulbactam), or manufacturer" autocomplete="off" />
+            <div class="autocomplete-list hidden" id="srchAcList"></div>
+          </div>
+          <select id="srchMode" class="select" style="width:155px;">
+            <option value="auto" ${lastState.mode === "auto" ? "selected" : ""}>Smart auto</option>
+            <option value="drug" ${lastState.mode === "drug" ? "selected" : ""}>Drug / Salt</option>
+            <option value="exact_fdc" ${lastState.mode === "exact_fdc" ? "selected" : ""}>Strict FDC</option>
+            <option value="manufacturer" ${lastState.mode === "manufacturer" ? "selected" : ""}>Manufacturer</option>
+            <option value="brand" ${lastState.mode === "brand" ? "selected" : ""}>Brand</option>
+            <option value="committee" ${lastState.mode === "committee" ? "selected" : ""}>Committee</option>
+            <option value="application_number" ${lastState.mode === "application_number" ? "selected" : ""}>File / App No.</option>
+            <option value="full_text" ${lastState.mode === "full_text" ? "selected" : ""}>Full text</option>
+          </select>
+          ${DrugMonographView.intendedUseSelectHtml("srchIntendedUse", lastState.intended_use, "width:165px;")}
+          <select id="srchDrugType" class="select" style="width:130px;">
+            <option value="all" ${lastState.drug_type === "all" ? "selected" : ""}>All types</option>
+            <option value="single" ${lastState.drug_type === "single" ? "selected" : ""}>Single salt</option>
+            <option value="fdc" ${lastState.drug_type === "fdc" ? "selected" : ""}>FDC only</option>
+          </select>
+          <select id="srchSort" class="select" style="width:135px;">
+            <option value="newest" ${lastState.sort === "newest" ? "selected" : ""}>Newest first</option>
+            <option value="oldest" ${lastState.sort === "oldest" ? "selected" : ""}>Oldest first</option>
+            ${activeTab === "drugs" ? `<option value="records" ${lastState.sort === "records" ? "selected" : ""}>Most records</option><option value="alpha" ${lastState.sort === "alpha" ? "selected" : ""}>A–Z</option>` : ""}
+          </select>
+          <button class="btn btn-primary" id="srchBtn">Search</button>
+        </div>
+
+        <details class="soft-fold" style="margin-top:10px;">
+          <summary>Advanced filters (committee, SEC subdivision, classification, dates)</summary>
+          <div class="row-wrap" style="gap:8px;margin-top:10px;">
+            <select id="srchComm" class="select" style="width:200px;">
+              <option value="">All committees</option>
+              ${opts.committees.map((c) => `<option value="${esc(c.code)}" ${lastState.committee === c.code ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            </select>
+            <select id="srchSub" class="select" style="width:210px;">
+              <option value="">All subdivisions</option>
+              ${opts.subdivisions.map((s) => `<option value="${esc(s.name)}" ${lastState.subdivision === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+            </select>
+            <select id="srchCls" class="select" style="width:200px;">
+              <option value="">All classifications</option>
+              ${(opts.classifications || []).map((cl) => `<option value="${esc(cl)}" ${lastState.classification === cl ? "selected" : ""}>${esc(cl)}</option>`).join("")}
+            </select>
+            <input type="text" id="srchMfr" class="input" style="width:180px;" value="${esc(lastState.manufacturer)}" placeholder="Manufacturer" />
+            <input type="date" id="srchFrom" class="input" style="width:140px;" value="${esc(lastState.date_from)}" />
+            <input type="date" id="srchTo" class="input" style="width:140px;" value="${esc(lastState.date_to)}" />
+            <button class="btn btn-outline btn-sm" id="srchResetBtn">Reset</button>
+          </div>
+        </details>
+      `;
+
+      const qInput = document.getElementById("srchQuery");
+      const acBox = document.getElementById("srchAcList");
+      let acTimer = null;
+
+      qInput.addEventListener("input", () => {
+        clearTimeout(acTimer);
+        const val = qInput.value.trim();
+        if (val.length < 2) {
+          acBox.classList.add("hidden");
+          return;
+        }
+        acTimer = setTimeout(async () => {
+          try {
+            const res = await CDSCOApi.autocomplete(val, "all");
+            if (!res.suggestions.length) {
+              acBox.classList.add("hidden");
+              return;
+            }
+            acBox.innerHTML = res.suggestions
+              .slice(0, 8)
+              .map(
+                (s) => `
+                <div class="ac-item" data-val="${esc(s.label)}" data-uid="${esc(s.drug_uid || "")}">
+                  <span class="ac-label">${esc(s.label)}</span>
+                  <span class="ac-type">${esc(s.detail || s.type)}</span>
+                </div>`
+              )
+              .join("");
+            acBox.classList.remove("hidden");
+            acBox.querySelectorAll(".ac-item").forEach((el) => {
+              el.addEventListener("click", () => {
+                acBox.classList.add("hidden");
+                qInput.value = el.getAttribute("data-val") || "";
+                runSearch(false);
+              });
+            });
+          } catch (_) {
+            acBox.classList.add("hidden");
+          }
+        }, 160);
+      });
+
+      document.getElementById("srchBtn").addEventListener("click", () => runSearch(false));
+      qInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          acBox.classList.add("hidden");
+          runSearch(false);
+        }
+      });
+      ["srchMode", "srchIntendedUse", "srchDrugType", "srchSort", "srchComm", "srchSub", "srchCls"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener("change", () => runSearch(false));
+      });
+      const resetBtn = document.getElementById("srchResetBtn");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          lastState = {
+            query: "", mode: "auto", committee: "", subdivision: "", manufacturer: "",
+            classification: "", date_from: "", date_to: "", intended_use: "all", drug_type: "all", sort: "newest",
+          };
+          renderSearchControls();
+          runSearch(false);
+        });
+      }
+    }
+
+    function readControlValues() {
+      const val = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
+      lastState.query = val("srchQuery").trim();
+      lastState.mode = val("srchMode") || "auto";
+      lastState.intended_use = val("srchIntendedUse") || "all";
+      lastState.drug_type = val("srchDrugType") || "all";
+      lastState.sort = val("srchSort") || "newest";
+      lastState.committee = val("srchComm");
+      lastState.subdivision = val("srchSub");
+      lastState.classification = val("srchCls");
+      lastState.manufacturer = val("srchMfr").trim();
+      lastState.date_from = val("srchFrom");
+      lastState.date_to = val("srchTo");
+    }
+
+    async function runSearch(confirmNormalized = false) {
+      readControlValues();
+      const params = {
+        q: lastState.query,
+        mode: lastState.mode,
+        committee: lastState.committee,
+        subdivision: lastState.subdivision,
+        manufacturer: lastState.manufacturer,
+        classification: lastState.classification,
+        date_from: lastState.date_from,
+        date_to: lastState.date_to,
+        intended_use: lastState.intended_use === "all" ? "" : lastState.intended_use,
+        drug_type: lastState.drug_type === "all" ? "" : lastState.drug_type,
+        sort: lastState.sort,
+        confirm_normalized: confirmNormalized ? "true" : "",
+      };
+
+      exportBar.innerHTML = `
+        <a class="btn btn-outline btn-xs" href="${esc(CDSCOApi.exportUrl("xlsx", params))}">Export Excel</a>
+        <a class="btn btn-outline btn-xs" href="${esc(CDSCOApi.exportUrl("csv", params))}">CSV</a>
+      `;
+
+      resultsArea.innerHTML = `<div class="loading-box">${activeTab === "drugs" ? "Consolidating unique drugs & FDCs" : "Searching regulatory records"}</div>`;
+      noticeArea.innerHTML = "";
+      metaArea.innerHTML = "";
+
+      try {
+        if (activeTab === "drugs") {
+          const data = await CDSCOApi.searchDrugs({ ...params, limit: 80 });
+          if (data.requires_confirmation) {
+            renderConfirmationGate(data);
+            return;
+          }
+          renderDrugSearchResults(data);
+        } else {
+          const data = await CDSCOApi.search({ ...params, limit: 150 });
+          if (data.requires_confirmation) {
+            renderConfirmationGate(data);
+            return;
+          }
+          renderRecordSearchResults(data);
+        }
+      } catch (err) {
+        resultsArea.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderConfirmationGate(data) {
+      resultsArea.innerHTML = "";
+      noticeArea.innerHTML = `
+        <div class="card card-compact">
+          <div style="font-weight:500;margin-bottom:6px;">Confirm normalized search interpretation</div>
+          <div class="text-sm secondary" style="margin-bottom:12px;">${esc(data.message)}</div>
+          <div class="row-wrap" style="gap:8px;">
+            <button class="btn btn-primary btn-sm" id="confirmNormBtn">Search as: ${esc(data.normalized_interpretation)}</button>
+          </div>
+          ${renderExternalSearchBlock(data.external_search, false)}
+        </div>`;
+      const btn = document.getElementById("confirmNormBtn");
+      if (btn) btn.addEventListener("click", () => runSearch(true));
+    }
+
+    function renderDrugSearchResults(data) {
+      metaArea.innerHTML = `
+        <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+          <span>${esc(data.summary_headline || "")}</span>
+          ${data.total_regulatory_records > 0 ? `<button class="btn-link text-xs" id="switchToIndividualBtn">View ${data.total_regulatory_records.toLocaleString()} individual records &rarr;</button>` : ""}
+        </div>`;
+      const swBtn = document.getElementById("switchToIndividualBtn");
+      if (swBtn) {
+        swBtn.addEventListener("click", () => {
+          activeTab = "records";
+          document.querySelectorAll("#searchViewTabs button").forEach((b) =>
+            b.classList.toggle("active", b.getAttribute("data-stab") === "records")
+          );
+          mountControlsAndRun();
+        });
+      }
+
+      const exact = data.exact_drugs || [];
+      const related = data.related_drugs || [];
+
+      if (!exact.length && !related.length) {
+        resultsArea.innerHTML = `
+          <div class="card">
+            ${renderExternalSearchBlock(data.external_search, true)}
+          </div>`;
+        return;
+      }
+
+      let html = `<div class="stack">`;
+
+      if (exact.length) {
+        const exactTitle =
+          data.effective_mode === "strict_fdc"
+            ? `Exact combination match (${exact.length} unique · ${data.exact_regulatory_records} records)`
+            : data.query
+            ? `Matching drugs & combinations (${exact.length})`
+            : `Canonical drugs & FDCs (${data.unique_drug_count.toLocaleString()} indexed)`;
+        html += `
+          <div>
+            <div class="field-label" style="margin-bottom:8px;">${esc(exactTitle)}</div>
+            <div class="drug-card-grid">
+              ${exact.map((c) => DrugMonographView.renderDrugCard(c)).join("")}
+            </div>
+          </div>`;
+      }
+
+      if (related.length) {
+        const relTitle =
+          data.effective_mode === "strict_fdc"
+            ? `Related larger combinations containing all requested ingredients (${related.length} unique · ${data.related_regulatory_records} records)`
+            : `Related FDCs & combinations (${related.length} unique · ${data.related_regulatory_records} records)`;
+        html += `
+          <div style="margin-top:8px;">
+            <div class="field-label" style="margin-bottom:8px;">${esc(relTitle)}</div>
+            <div class="drug-card-grid">
+              ${related.map((c) => DrugMonographView.renderDrugCard(c)).join("")}
+            </div>
+          </div>`;
+      }
+
+      if (data.query && data.external_search) {
+        html += renderExternalSearchBlock(data.external_search, false);
+      }
+
+      html += `</div>`;
+      resultsArea.innerHTML = html;
+      DrugMonographView.wireDrugCardActions(resultsArea);
+    }
+
+    function renderRecordSearchResults(data) {
+      metaArea.textContent = `${(data.total || 0).toLocaleString()} individual regulatory record(s)`;
+      const rows = data.results || [];
+      if (!rows.length) {
+        resultsArea.innerHTML = `<div class="card">${renderExternalSearchBlock(data.external_search, true)}</div>`;
+        return;
+      }
+      resultsArea.innerHTML = `
+        <div class="decision-grid">
+          ${rows.map((r) => OverviewView.renderDecisionCard(r)).join("")}
+        </div>
+        ${data.query && data.external_search ? renderExternalSearchBlock(data.external_search, false) : ""}`;
+      resultsArea.querySelectorAll("[data-open-dec]").forEach((el) => {
+        el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-open-dec"))));
+      });
+      resultsArea.querySelectorAll("[data-open-timeline]").forEach((el) => {
+        el.addEventListener("click", () => window.CDSCOApp.navigate("timeline", { query: el.getAttribute("data-open-timeline") }));
+      });
+      DrugMonographView.wireDrugCardActions(resultsArea);
+    }
+
+    function renderAZControls() {
+      const letters = ["", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""), "0-9"];
+      controlsSlot.innerHTML = `
+        <div class="stack-sm">
+          <div class="row-wrap" style="gap:8px;align-items:center;">
+            <input type="text" id="azFilterInput" class="input" style="flex:1;min-width:220px;"
+              value="${esc(azState.q)}" placeholder="Filter canonical drug or FDC name" />
+            ${DrugMonographView.intendedUseSelectHtml("azIntendedUse", azState.intended_use, "width:165px;")}
+            <select id="azDrugType" class="select" style="width:140px;">
+              <option value="all" ${azState.drug_type === "all" ? "selected" : ""}>All types</option>
+              <option value="single" ${azState.drug_type === "single" ? "selected" : ""}>Single salts</option>
+              <option value="fdc" ${azState.drug_type === "fdc" ? "selected" : ""}>FDCs only</option>
+            </select>
+            <select id="azSort" class="select" style="width:140px;">
+              <option value="alpha" ${azState.sort === "alpha" ? "selected" : ""}>A–Z</option>
+              <option value="records" ${azState.sort === "records" ? "selected" : ""}>Most records</option>
+              <option value="newest" ${azState.sort === "newest" ? "selected" : ""}>Newest activity</option>
+            </select>
+          </div>
+          <div class="az-bar" id="azLetterBar">
+            ${letters
+              .map(
+                (lt) =>
+                  `<button class="az-btn ${azState.letter === lt ? "active" : ""}" data-letter="${esc(lt)}">${lt || "All"}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`;
+
+      let timer = null;
+      document.getElementById("azFilterInput").addEventListener("input", (e) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          azState.q = e.target.value.trim();
+          loadAZ();
+        }, 180);
+      });
+      ["azIntendedUse", "azDrugType", "azSort"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", () => {
+          azState.intended_use = document.getElementById("azIntendedUse").value;
+          azState.drug_type = document.getElementById("azDrugType").value;
+          azState.sort = document.getElementById("azSort").value;
+          loadAZ();
+        });
+      });
+      document.querySelectorAll("#azLetterBar button").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          azState.letter = btn.getAttribute("data-letter") || "";
+          document.querySelectorAll("#azLetterBar button").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          loadAZ();
+        });
+      });
+    }
+
+    async function loadAZ() {
+      resultsArea.innerHTML = `<div class="loading-box">Loading canonical A–Z directory</div>`;
+      try {
+        const data = await CDSCOApi.getDrugsAZ({
+          letter: azState.letter,
+          q: azState.q,
+          drug_type: azState.drug_type,
+          intended_use: azState.intended_use === "all" ? "" : azState.intended_use,
+          sort: azState.sort,
+          limit: 120,
+        });
+        metaArea.textContent = `${data.total.toLocaleString()} unique canonical drugs & FDCs · ${data.total_regulatory_records.toLocaleString()} regulatory records`;
+        if (!data.drugs.length) {
+          resultsArea.innerHTML = `<div class="card"><div class="muted text-sm">No canonical drugs match this A–Z filter.</div></div>`;
+          return;
+        }
+        resultsArea.innerHTML = `
+          <div class="drug-card-grid">
+            ${data.drugs.map((c) => DrugMonographView.renderDrugCard(c)).join("")}
+          </div>`;
+        DrugMonographView.wireDrugCardActions(resultsArea);
+      } catch (err) {
+        resultsArea.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+      }
+    }
+
+    mountControlsAndRun();
   }
 
-  return { render, classBadge, renderExternalSearchBlock };
+  return { render, renderExternalSearchBlock };
 })();

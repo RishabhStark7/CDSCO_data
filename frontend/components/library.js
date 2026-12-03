@@ -21,6 +21,7 @@ window.LibraryView = (() => {
               <option value="discovered">Pending</option>
               <option value="failed">Failed</option>
             </select>
+            ${DrugMonographView.intendedUseSelectHtml("docIntendedUse", "all", "width:165px;")}
             <button class="btn btn-primary" id="docFilterBtn">Filter</button>
           </div>
         </div>
@@ -51,10 +52,12 @@ window.LibraryView = (() => {
 
     async function loadDocs() {
       tableCard.innerHTML = `<div class="loading-box">Loading documents</div>`;
+      const iuVal = document.getElementById("docIntendedUse").value;
       const data = await CDSCOApi.getDocuments({
         q: document.getElementById("docQ").value.trim(),
         committee: document.getElementById("docComm").value,
         processing_status: document.getElementById("docStatus").value,
+        intended_use: iuVal === "all" ? "" : iuVal,
         limit: 100,
       });
 
@@ -70,6 +73,7 @@ window.LibraryView = (() => {
               <tr>
                 <th>Document</th>
                 <th>Committee</th>
+                <th>Intended use</th>
                 <th>Meeting date</th>
                 <th style="text-align:right;">Records</th>
                 <th style="text-align:right;">Files</th>
@@ -82,6 +86,7 @@ window.LibraryView = (() => {
                 <tr>
                   <td style="font-weight:500;">${esc(d.title)}</td>
                   <td class="text-xs secondary">${esc(d.committee_code || d.committee_name || "—")}</td>
+                  <td>${DrugMonographView.intendedUseBadge(d.intended_use_summary)}</td>
                   <td class="col-date">${esc(d.meeting_date || "—")}</td>
                   <td class="col-num">${d.decision_count}</td>
                   <td style="text-align:right;white-space:nowrap;">
@@ -102,6 +107,7 @@ window.LibraryView = (() => {
     document.getElementById("docFilterBtn").addEventListener("click", loadDocs);
     document.getElementById("docComm").addEventListener("change", loadDocs);
     document.getElementById("docStatus").addEventListener("change", loadDocs);
+    document.getElementById("docIntendedUse").addEventListener("change", loadDocs);
     document.getElementById("docQ").addEventListener("keydown", (e) => { if (e.key === "Enter") loadDocs(); });
 
     document.getElementById("ingestUrlBtn").addEventListener("click", async () => {
