@@ -1647,3 +1647,404 @@ mark.hl-match {
   padding: 0 2px;
   border-radius: 3px;
 }
+
+/* =========================================================================
+   V4 UI/UX Simplification, Progressive Disclosure & Interactive Drill-Down
+   ========================================================================= */
+
+/* Simplified Drug Search Card & Full-Width Featured Match */
+.drug-card-simple {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.drug-card-simple:hover {
+  border-color: var(--hairline-strong);
+  background: #fcfcfd;
+  box-shadow: var(--shadow-sm);
+}
+.drug-card-simple:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+.drug-card-simple.featured {
+  padding: 20px 24px;
+  border-color: var(--hairline-strong);
+}
+.drug-card-simple-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 22px;
+  margin: 0 0 4px 0;
+}
+.drug-card-simple.featured .drug-card-simple-title {
+  font-size: 19px;
+  line-height: 26px;
+}
+.drug-card-simple-meta {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.drug-card-simple-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.drug-card-arrow {
+  font-size: 16px;
+  color: var(--text-muted);
+  transition: transform var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.drug-card-simple:hover .drug-card-arrow,
+.stat-card-interactive:hover .drug-card-arrow,
+.scope-box-interactive:hover .drug-card-arrow {
+  transform: translateX(3px);
+  color: var(--text-primary);
+}
+
+.evidence-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.evidence-line.positive { color: var(--sem-positive); }
+.evidence-line.negative { color: var(--sem-negative); }
+.evidence-line.warn { color: var(--sem-warn); }
+.evidence-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* Active Removable Filter Chips */
+.active-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.filter-chip button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+.filter-chip button:hover { color: var(--text-primary); }
+
+/* Interactive Monograph Summary Cards, Status Indicators & Metadata Links */
+.stat-card-interactive {
+  position: relative;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.stat-card-interactive:hover {
+  border-color: var(--hairline-strong);
+  background: #fcfcfd;
+  box-shadow: var(--shadow-sm);
+}
+.stat-card-interactive:focus-visible,
+.scope-box-interactive:focus-visible,
+.status-tag-btn:focus-visible,
+.meta-drill-btn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+.stat-card-interactive .stat-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scope-box-interactive {
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.scope-box-interactive:hover {
+  border-color: var(--hairline-strong);
+  background: var(--bg-raised);
+}
+
+.status-tag-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.status-tag-btn:hover {
+  border-color: currentColor;
+}
+
+.meta-drill-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.meta-drill-btn:hover {
+  text-decoration-color: var(--text-primary);
+}
+.variant-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.variant-chip-btn:hover {
+  border-color: var(--hairline-strong);
+  color: var(--text-primary);
+}
+
+/* Contextual Topbar Export Dropdown */
+.export-menu-wrap {
+  position: relative;
+}
+.export-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 210px;
+  background: var(--bg-card);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-md);
+  padding: 6px;
+  z-index: 60;
+}
+.export-dropdown a,
+.export-dropdown button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+  text-decoration: none;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+.export-dropdown a:hover,
+.export-dropdown button:hover {
+  background: var(--bg-raised);
+}
+
+/* Large Split-Pane Evidence & Integrated PDF Drill-Down Modal */
+.ev-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 120;
+  padding: 20px;
+}
+.ev-modal-backdrop.hidden {
+  display: none;
+}
+.ev-modal-dialog {
+  width: min(1360px, 92vw);
+  height: min(860px, 88vh);
+  background: var(--bg-card);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ev-modal-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.ev-modal-subbar {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-page);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.ev-modal-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+}
+.ev-modal-split.has-pdf {
+  grid-template-columns: minmax(380px, 46%) 1fr;
+}
+.ev-modal-list-pane {
+  overflow-y: auto;
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ev-modal-split.has-pdf .ev-modal-list-pane {
+  border-right: 1px solid var(--hairline);
+}
+.ev-modal-pdf-pane {
+  display: none;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-raised);
+}
+.ev-modal-split.has-pdf .ev-modal-pdf-pane {
+  display: flex;
+}
+.ev-pdf-toolbar {
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.ev-pdf-frame-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.ev-pdf-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #525659;
+}
+.ev-pdf-fallback {
+  margin: auto;
+  max-width: 420px;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+}
+
+.ev-rec-item {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-control);
+  background: var(--bg-card);
+  padding: 12px 14px;
+}
+.ev-rec-item.ev-rec-selected {
+  border-color: var(--text-primary);
+}
+.ev-rec-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.ev-rec-summary::-webkit-details-marker { display: none; }
+.ev-rec-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+.ev-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 6px 14px;
+  font-size: 12px;
+}
+.ev-rec-fulltext {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--bg-page);
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+/* Compact Collapsed Timeline Row */
+.tl-compact-item {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-control);
+  background: var(--bg-card);
+  padding: 11px 14px;
+}
+.tl-compact-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.tl-compact-summary::-webkit-details-marker { display: none; }
+
+@media (max-width: 960px) {
+  .ev-modal-backdrop { padding: 0; }
+  .ev-modal-dialog { width: 100vw; height: 100vh; border-radius: 0; }
+  .ev-modal-split.has-pdf { grid-template-columns: 1fr; grid-template-rows: 45% 55%; }
+  .ev-modal-split.has-pdf .ev-modal-list-pane { border-right: none; border-bottom: 1px solid var(--hairline); }
+}

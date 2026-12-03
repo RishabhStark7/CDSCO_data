@@ -320,7 +320,7 @@ _FILE_PREFIX_PATTERNS = [
     re.compile(r"^\s*f\.?\s*no\.?\s*[:\-]?\s*[a-z0-9\-\(\)/\s]{4,35}?\s+(?=[A-Z][a-z]{3,})", re.I),
     re.compile(r"^\s*\(\s*\d{4,6}\s*\)\s*(?:dated\s+[\d./\-]+\s*)?", re.I),
     re.compile(r"^\s*\d{2}\.\d{2}\.\d{4}\s+", re.I),
-    re.compile(r"^\s*(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of|bulk\s+drug\s+|new\s+drug\s+|nano\s+carrier\s+entrapped\s+|liposomal\s+|sterile\s+|freeze[\s\-]*dried\s+)", re.I),
+    re.compile(r"^\s*(?:fdcs?\s+of|fixed\s+dose\s+combinations?\s+(?:of\s+)?|combinations?\s+of|bulk\s+drug\s+|new\s+drug\s+|nano\s+carrier\s+entrapped\s+|liposomal\s+|sterile\s+|freeze[\s\-]*dried\s+)", re.I),
     re.compile(r"^\s*(?:protocol\s+amendment\s*(?:no\.?\s*[\d\.]+)?\s*(?:for|of)?\s*|clinical\s+trial\s+protocol\s*(?:no\.?\s*[a-z0-9\-/]+)?\s*(?:for|of)?\s*)", re.I),
     re.compile(r"^\s*online\s+submission\s*\([^)]*\)\s*", re.I),
     re.compile(r"^\s*\[\s*pac\s*\]\s*", re.I),
@@ -442,8 +442,28 @@ def compute_drug_stable_uid(composition_signature: str) -> str:
     return f"CDSCO-DRUG-{digest}"
 
 
+_STEREO_PREFIX_RE = re.compile(r"\b([SRDL])\s*[\-]?\s*\(\s*([+\-])\s*\)\s*(?=[A-Za-z])", re.I)
+
+
+def _protect_stereo_prefixes(text: str) -> str:
+    """Protect stereochemical optical-rotation prefixes like S(+), S (-), R(-), D(+) from '+' FDC splitting."""
+    def _rep(m: re.Match[str]) -> str:
+        letter = m.group(1).upper()
+        sign = "PLUS" if m.group(2) == "+" else "MINUS"
+        return f"STEREO{letter}{sign} "
+    return _STEREO_PREFIX_RE.sub(_rep, text)
+
+
+def _restore_stereo_display(text: str) -> str:
+    """Restore protected stereochemical tokens to standard chemical notation: S(+), S(-), R(+), R(-)."""
+    text = re.sub(r"\bstereo([srdl])plus\b", lambda m: f"{m.group(1).upper()}(+)", text, flags=re.I)
+    text = re.sub(r"\bstereo([srdl])minus\b", lambda m: f"{m.group(1).upper()}(-)", text, flags=re.I)
+    return text
+
+
 def _smart_title_case(name: str) -> str:
-    """Preserve pharmacopoeial acronyms (EDTA, ORS, BCG, HCl, etc.) while formatting clean display names."""
+    """Preserve pharmacopoeial acronyms (EDTA, ORS, BCG, HCl, etc.) and stereochemical prefixes (S(+), R(-))."""
+    name = _restore_stereo_display(name)
     acronyms = {
         "edta", "ors", "bcg", "hiv", "hbv", "hcv", "hpv", "ig", "ivig", "pvp", "peg",
         "dna", "rna", "mrna", "tpa", "dpt", "dtap", "mmr", "opv", "ipv", "tt", "td",
@@ -453,7 +473,9 @@ def _smart_title_case(name: str) -> str:
     out: list[str] = []
     for w in words:
         lw = w.lower()
-        if lw in acronyms or (len(w) <= 4 and w.isupper() and w.isalpha()):
+        if re.match(r"^[srdl]\([+\-]\)$", lw):
+            out.append(w.upper())
+        elif lw in acronyms or (len(w) <= 4 and w.isupper() and w.isalpha()):
             out.append(w.upper())
         elif "-" in w:
             parts = w.split("-")
@@ -882,11 +904,12 @@ class CanonicalIngredientResolver:
 
         text = re.sub(r"\(\s*brand\s+name\s*[:\-]?[^)]*\)", " ", text, flags=re.I)
         text = _TRAILING_CLAUSE_RE.sub("", text).strip()
+        # Protect stereochemical prefixes (S(+), S(-), R(+), R(-)) BEFORE splitting on '+'
+        text = _protect_stereo_prefixes(text)
 
         if "+" in text:
             raw_parts = [p.strip() for p in text.split("+") if p.strip()]
         else:
-            # Do NOT split biological product names on 'and' unless clearly two chemical names
             parts = re.split(r"\s+(?:plus|&|and)\s+|(?<!\d),\s+(?!\d)", text, flags=re.I)
             raw_parts = [p.strip() for p in parts if p.strip()]
 
@@ -990,6 +1013,9 @@ class CanonicalIngredientResolver:
         else:
             source_text = raw_fdc or raw_act or raw_drug_name
             if "+" in raw_drug_name and "+" not in source_text:
+                source_text = raw_drug_name
+            # Always preserve stereochemical optical-rotation prefixes (e.g. S(+) Etodolac) from raw_drug_name!
+            if _STEREO_PREFIX_RE.search(raw_drug_name) and not _STEREO_PREFIX_RE.search(source_text):
                 source_text = raw_drug_name
             if "eq. to" in raw_drug_name.lower() or "eq." in raw_drug_name.lower() or "(as " in raw_drug_name.lower():
                 source_text = raw_drug_name

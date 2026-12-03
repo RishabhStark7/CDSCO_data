@@ -10,20 +10,74 @@ window.CDSCOApp = (() => {
     overview: ["Overview", OverviewView],
     approved: ["Approved drugs", ApprovedView],
     restrictions: ["Bans and restrictions", RestrictionsView],
-    search: ["Search and A–Z", SearchView],
+    search: ["Drug search", SearchView],
     drug_monograph: ["Regulatory drug monograph", DrugMonographView],
     timeline: ["Drug timeline", TimelineView],
     manufacturers: ["Manufacturers", ManufacturersView],
     committees: ["Committees", CommitteesView],
-    library: ["PDF library", LibraryView],
-    chatbot: ["Assistant", ChatbotView],
-    data_quality: ["Data quality and coverage", DataQualityView],
-    updates: ["Sync and settings", UpdatesView],
-    settings: ["Sync and settings", UpdatesView],
+    library: ["Document library", LibraryView],
+    chatbot: ["AI assistant", ChatbotView],
+    data_quality: ["Data quality & coverage", DataQualityView],
+    updates: ["Sync & settings", UpdatesView],
+    settings: ["Sync & settings", UpdatesView],
   };
 
   let drawerDrugContext = null; // { drugId, drugName }
+  let activeMonographCtx = null; // { drugId, drugName, exportParams }
+  let activeSearchExportParams = {};
   let openDrawerScopedFn = null;
+
+  function updateContextualExportMenu() {
+    const dd = document.getElementById("topbarExportDropdown");
+    const btn = document.getElementById("topbarExportBtn");
+    if (!dd || !btn) return;
+
+    let items = [];
+    if (currentView === "drug_monograph" && activeMonographCtx && activeMonographCtx.drugId) {
+      const uid = activeMonographCtx.drugId;
+      const ep = activeMonographCtx.exportParams || {};
+      items = [
+        { label: "Monograph Excel (9 sheets)", href: CDSCOApi.exportDrugUrl(uid, "xlsx", ep) },
+        { label: "Monograph CSV", href: CDSCOApi.exportDrugUrl(uid, "csv", ep) },
+        { label: "Printable HTML monograph", href: CDSCOApi.exportDrugUrl(uid, "html", ep), blank: true },
+      ];
+    } else if (currentView === "search") {
+      items = [
+        { label: "Export search results (Excel)", href: CDSCOApi.exportUrl("xlsx", activeSearchExportParams) },
+        { label: "Export search results (CSV)", href: CDSCOApi.exportUrl("csv", activeSearchExportParams) },
+      ];
+    } else {
+      items = [
+        { label: "Export archive (Excel)", href: CDSCOApi.exportUrl("xlsx", {}) },
+        { label: "Export archive (CSV)", href: CDSCOApi.exportUrl("csv", {}) },
+      ];
+    }
+
+    dd.innerHTML = items
+      .map(
+        (it) => `<a href="${esc(it.href)}" role="menuitem"${it.blank ? ' target="_blank" rel="noopener noreferrer"' : ""}>${esc(it.label)}</a>`
+      )
+      .join("");
+  }
+
+  function setActiveMonographContext(ctx) {
+    activeMonographCtx = ctx || null;
+    drawerDrugContext = ctx ? { drugId: String(ctx.drugId), drugName: ctx.drugName || String(ctx.drugId) } : null;
+    updateContextualExportMenu();
+    // Sync assistant drawer context badge if open
+    const scopeBar = document.getElementById("chatDrugScopeBar");
+    if (scopeBar && drawerDrugContext) {
+      scopeBar.innerHTML = `<div class="row-wrap" style="justify-content:space-between;align-items:center;"><span class="text-xs"><strong>Scoped to:</strong> ${esc(drawerDrugContext.drugName)}</span><button class="btn-link text-xs" id="clearDrawerScopeBtn">All drugs</button></div>`;
+      scopeBar.classList.remove("hidden");
+      const clr = document.getElementById("clearDrawerScopeBtn");
+      if (clr) clr.addEventListener("click", () => { drawerDrugContext = null; scopeBar.classList.add("hidden"); });
+    }
+  }
+
+  function setSearchExportParams(params) {
+    activeSearchExportParams = params || {};
+    updateContextualExportMenu();
+  }
 
   function hydrateIcons() {
     document.querySelectorAll("#navList .nav-row[data-icon]").forEach((row) => {
@@ -37,6 +91,7 @@ window.CDSCOApp = (() => {
     setIcon("mobileMenuBtn", "menu");
     setIcon("globalSearchIcon", "search");
     setIcon("closeModalBtn", "x");
+    setIcon("evModalCloseBtn", "x");
     setIcon("chatFabIcon", "message");
     setIcon("chatDrawerExpand", "maximize");
     setIcon("chatDrawerClose", "x");
@@ -53,6 +108,21 @@ window.CDSCOApp = (() => {
     const [title, viewMod] = VIEW_META[viewName];
     const titleEl = document.getElementById("pageTitle");
     if (titleEl) titleEl.textContent = title;
+
+    // Avoid two competing search bars on the Drug Search page (Section 8)
+    const globalSearchBar = document.getElementById("globalSearchBar");
+    if (globalSearchBar) {
+      globalSearchBar.classList.toggle("hidden", viewName === "search");
+    }
+
+    // Clear drug monograph assistant scope when leaving monograph view
+    if (viewName !== "drug_monograph") {
+      activeMonographCtx = null;
+      drawerDrugContext = null;
+      const scopeBar = document.getElementById("chatDrugScopeBar");
+      if (scopeBar) scopeBar.classList.add("hidden");
+    }
+    updateContextualExportMenu();
 
     const activeKey = viewName === "settings" ? "updates" : viewName === "drug_monograph" ? "search" : viewName;
     document.querySelectorAll("#navList .nav-row").forEach((btn) => {
@@ -694,6 +764,25 @@ window.CDSCOApp = (() => {
     });
 
     initFloatingChatbot();
+    if (window.EvidenceModal) window.EvidenceModal.init();
+
+    // Wire contextual Topbar Export dropdown
+    const expBtn = document.getElementById("topbarExportBtn");
+    const expDd = document.getElementById("topbarExportDropdown");
+    if (expBtn && expDd) {
+      expBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        updateContextualExportMenu();
+        const isHidden = expDd.classList.toggle("hidden");
+        expBtn.setAttribute("aria-expanded", String(!isHidden));
+      });
+      document.addEventListener("click", (e) => {
+        if (!expDd.contains(e.target) && e.target !== expBtn) {
+          expDd.classList.add("hidden");
+          expBtn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
 
     document.getElementById("dismissBannerBtn").addEventListener("click", () => {
       document.getElementById("updateBanner").classList.add("hidden");
@@ -729,5 +818,13 @@ window.CDSCOApp = (() => {
   } else {
     init();
   }
-  return { navigate, openDrugMonograph, openDrugAssistant, openDecisionModal, pollUpdateStatus };
+  return {
+    navigate,
+    openDrugMonograph,
+    openDrugAssistant,
+    openDecisionModal,
+    pollUpdateStatus,
+    setActiveMonographContext,
+    setSearchExportParams,
+  };
 })();

@@ -1,9 +1,10 @@
-/* Unified V3 Drug-Centric & Multi-Entity Search + A-Z Directory */
+/* Simplified V4 Drug Search, Full-Width Exact Match, Compact Related FDC Table & A–Z Directory */
 
 window.SearchView = (() => {
   const esc = window.CDSCOCharts.esc;
 
   let activeTab = "drugs"; // drugs (default) | records | az
+  let filtersOpen = false;
   let azState = { letter: "", q: "", drug_type: "all", intended_use: "all", sort: "alpha" };
 
   let lastState = {
@@ -19,6 +20,17 @@ window.SearchView = (() => {
     drug_type: "all",
     sort: "relevance",
     exact_literal: false,
+  };
+
+  // Client-side state for compact Related FDC Table
+  let relFdcState = {
+    all: [],
+    q: "",
+    ingCount: "all",
+    intendedUse: "all",
+    evidence: "all",
+    sort: "relevance",
+    shown: 12,
   };
 
   function renderExternalSearchBlock(ext, showNotice = true) {
@@ -53,6 +65,123 @@ window.SearchView = (() => {
     return safe.replace(pat, `<mark class="hl-match">$1</mark>`);
   }
 
+  function countActiveAdvancedFilters() {
+    let n = 0;
+    if (lastState.mode && lastState.mode !== "auto") n++;
+    if (lastState.drug_type && lastState.drug_type !== "all") n++;
+    if (lastState.sort && lastState.sort !== "relevance") n++;
+    if (lastState.committee) n++;
+    if (lastState.subdivision) n++;
+    if (lastState.classification) n++;
+    if (lastState.manufacturer) n++;
+    if (lastState.date_from || lastState.date_to) n++;
+    return n;
+  }
+
+  function renderActiveFilterChipsHtml() {
+    const chips = [];
+    const add = (key, label) => chips.push(`<span class="filter-chip">${esc(label)}<button type="button" data-rm-filter="${esc(key)}" aria-label="Remove ${esc(label)}">&times;</button></span>`);
+    if (lastState.intended_use && lastState.intended_use !== "all") add("intended_use", `Use: ${lastState.intended_use}`);
+    if (lastState.mode && lastState.mode !== "auto") add("mode", `Mode: ${lastState.mode}`);
+    if (lastState.drug_type && lastState.drug_type !== "all") add("drug_type", `Type: ${lastState.drug_type}`);
+    if (lastState.committee) add("committee", `Committee: ${lastState.committee}`);
+    if (lastState.subdivision) add("subdivision", `SEC: ${lastState.subdivision}`);
+    if (lastState.classification) add("classification", `Decision: ${lastState.classification}`);
+    if (lastState.manufacturer) add("manufacturer", `Applicant: ${lastState.manufacturer}`);
+    if (lastState.date_from) add("date_from", `From: ${lastState.date_from}`);
+    if (lastState.date_to) add("date_to", `To: ${lastState.date_to}`);
+    if (lastState.sort && lastState.sort !== "relevance") add("sort", `Sort: ${lastState.sort}`);
+    return chips.length ? `<div class="active-filter-chips">${chips.join("")}</div>` : "";
+  }
+
+  function renderRelatedFdcTableInto(slotEl) {
+    if (!slotEl) return;
+    const qLow = (relFdcState.q || "").trim().toLowerCase();
+    let list = relFdcState.all.filter((c) => {
+      if (qLow && !(c.canonical_name || "").toLowerCase().includes(qLow)) return false;
+      if (relFdcState.ingCount === "2" && Number(c.ingredient_count || 0) !== 2) return false;
+      if (relFdcState.ingCount === "3" && Number(c.ingredient_count || 0) !== 3) return false;
+      if (relFdcState.ingCount === "4+" && Number(c.ingredient_count || 0) < 4) return false;
+      if (relFdcState.intendedUse !== "all") {
+        const iu = String(c.intended_use_summary || "UNSPECIFIED").toUpperCase();
+        if (relFdcState.intendedUse === "HUMAN" && !["HUMAN", "HUMAN_AND_VETERINARY"].includes(iu)) return false;
+        if (relFdcState.intendedUse === "VETERINARY" && !["VETERINARY", "HUMAN_AND_VETERINARY"].includes(iu)) return false;
+      }
+      if (relFdcState.evidence !== "all") {
+        const ev = DrugMonographView.compactEvidenceSummary(c);
+        if (relFdcState.evidence === "approval" && ev.key !== "approval") return false;
+        if (relFdcState.evidence === "warning" && ev.key !== "prohibition" && ev.key !== "restriction") return false;
+        if (relFdcState.evidence === "committee" && ev.key !== "committee") return false;
+      }
+      return true;
+    });
+
+    if (relFdcState.sort === "alpha") {
+      list = [...list].sort((a, b) => (a.canonical_name || "").localeCompare(b.canonical_name || ""));
+    } else if (relFdcState.sort === "records") {
+      list = [...list].sort((a, b) => Number(b.total_records || 0) - Number(a.total_records || 0));
+    }
+
+    const visible = list.slice(0, relFdcState.shown);
+    const remaining = Math.max(0, list.length - visible.length);
+
+    slotEl.innerHTML = `
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Drug combination</th>
+              <th>Regulatory evidence</th>
+              <th style="text-align:right;">Records</th>
+              <th style="width:28px;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              visible.length
+                ? visible
+                    .map((c) => {
+                      const uid = c.stable_uid || String(c.drug_id);
+                      const ev = DrugMonographView.compactEvidenceSummary(c);
+                      const iuTxt = DrugMonographView.intendedUseText(c.intended_use_summary);
+                      return `
+                      <tr class="clickable-row" role="button" tabindex="0" data-open-monograph="${esc(uid)}">
+                        <td>
+                          <div style="font-weight:500;">${esc(c.canonical_name)}</div>
+                          ${iuTxt ? `<div class="text-xs muted">${esc(iuTxt)}</div>` : ""}
+                        </td>
+                        <td>
+                          <span class="evidence-line ${ev.tone}"><span class="evidence-dot"></span>${esc(ev.text)}</span>
+                        </td>
+                        <td class="col-num tabular">${Number(c.total_records || 0).toLocaleString()}</td>
+                        <td class="muted" aria-hidden="true">&rarr;</td>
+                      </tr>`;
+                    })
+                    .join("")
+                : `<tr><td colspan="4" class="muted text-sm">No related combinations match these filters.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+      ${
+        remaining > 0
+          ? `<div style="margin-top:12px;text-align:center;">
+               <button type="button" class="btn btn-outline btn-sm" id="relFdcShowMoreBtn">Show more (${remaining.toLocaleString()} remaining)</button>
+             </div>`
+          : ""
+      }
+    `;
+
+    DrugMonographView.wireDrugCardActions(slotEl);
+    const moreBtn = slotEl.querySelector("#relFdcShowMoreBtn");
+    if (moreBtn) {
+      moreBtn.addEventListener("click", () => {
+        relFdcState.shown += 15;
+        renderRelatedFdcTableInto(slotEl);
+      });
+    }
+  }
+
   async function render(container, initial = {}) {
     if (initial && initial.query !== undefined) {
       lastState.query = initial.query || "";
@@ -69,15 +198,13 @@ window.SearchView = (() => {
 
     container.innerHTML = `
       <div class="stack">
-        <!-- 3-Tab Mode Bar -->
         <div class="card card-compact">
           <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
             <div class="tab-strip" id="searchViewTabs">
               <button class="tab-chip ${activeTab === "drugs" ? "active" : ""}" data-stab="drugs">Drugs &amp; FDCs</button>
-              <button class="tab-chip ${activeTab === "records" ? "active" : ""}" data-stab="records">Individual regulatory records</button>
-              <button class="tab-chip ${activeTab === "az" ? "active" : ""}" data-stab="az">All drugs A–Z</button>
+              <button class="tab-chip ${activeTab === "records" ? "active" : ""}" data-stab="records">Individual records</button>
+              <button class="tab-chip ${activeTab === "az" ? "active" : ""}" data-stab="az">A–Z directory</button>
             </div>
-            <div id="searchExportBar" class="row-wrap" style="gap:6px;"></div>
           </div>
 
           <div id="searchControlsSlot"></div>
@@ -93,7 +220,6 @@ window.SearchView = (() => {
     const resultsArea = document.getElementById("searchResultsArea");
     const noticeArea = document.getElementById("searchNotice");
     const metaArea = document.getElementById("searchResultMeta");
-    const exportBar = document.getElementById("searchExportBar");
     let searchSeq = 0;
 
     document.querySelectorAll("#searchViewTabs button").forEach((btn) => {
@@ -109,7 +235,6 @@ window.SearchView = (() => {
       noticeArea.innerHTML = "";
       metaArea.innerHTML = "";
       if (activeTab === "az") {
-        exportBar.innerHTML = "";
         renderAZControls();
         loadAZ();
       } else {
@@ -119,66 +244,98 @@ window.SearchView = (() => {
     }
 
     function renderSearchControls() {
+      const advCount = countActiveAdvancedFilters();
       controlsSlot.innerHTML = `
         <div class="row-wrap" style="gap:8px;align-items:stretch;">
           <div style="position:relative;flex:1;min-width:260px;">
             <input type="text" id="srchQuery" class="input"
               value="${esc(lastState.query)}"
-              placeholder="Drug, salt, FDC (e.g. Ceftriaxone + Sulbactam), manufacturer, or keyword" autocomplete="off" />
+              placeholder="Search drug, salt, FDC (e.g. Ceftriaxone + Sulbactam), manufacturer, or keyword" autocomplete="off" />
             <div class="autocomplete-list hidden" id="srchAcList" role="listbox"></div>
           </div>
-          <select id="srchMode" class="select" style="width:155px;">
-            <option value="auto" ${lastState.mode === "auto" ? "selected" : ""}>Smart auto</option>
-            <option value="drug" ${lastState.mode === "drug" ? "selected" : ""}>Drug / Salt</option>
-            <option value="exact_fdc" ${lastState.mode === "exact_fdc" ? "selected" : ""}>Strict FDC</option>
-            <option value="manufacturer" ${lastState.mode === "manufacturer" ? "selected" : ""}>Manufacturer</option>
-            <option value="committee" ${lastState.mode === "committee" ? "selected" : ""}>Committee</option>
-            <option value="application_number" ${lastState.mode === "application_number" ? "selected" : ""}>File / App No.</option>
-            <option value="full_text" ${lastState.mode === "full_text" ? "selected" : ""}>Full text</option>
-          </select>
           ${DrugMonographView.intendedUseSelectHtml("srchIntendedUse", lastState.intended_use, "width:165px;")}
-          <select id="srchDrugType" class="select" style="width:130px;">
-            <option value="all" ${lastState.drug_type === "all" ? "selected" : ""}>All types</option>
-            <option value="single" ${lastState.drug_type === "single" ? "selected" : ""}>Single salt</option>
-            <option value="fdc" ${lastState.drug_type === "fdc" ? "selected" : ""}>FDC only</option>
-          </select>
-          <select id="srchSort" class="select" style="width:145px;">
-            <option value="relevance" ${lastState.sort === "relevance" ? "selected" : ""}>Relevance</option>
-            <option value="newest" ${lastState.sort === "newest" ? "selected" : ""}>Newest first</option>
-            <option value="oldest" ${lastState.sort === "oldest" ? "selected" : ""}>Oldest first</option>
-            ${activeTab === "drugs" ? `<option value="records" ${lastState.sort === "records" ? "selected" : ""}>Most records</option><option value="alpha" ${lastState.sort === "alpha" ? "selected" : ""}>A–Z</option>` : ""}
-          </select>
-          <button class="btn btn-primary" id="srchBtn">Search</button>
+          <button type="button" class="btn btn-outline" id="srchFiltersToggleBtn" aria-expanded="${filtersOpen}">
+            Filters${advCount ? ` (${advCount})` : ""}
+          </button>
+          <button type="button" class="btn btn-primary" id="srchBtn">Search</button>
         </div>
 
-        <details class="soft-fold" style="margin-top:10px;">
-          <summary>Advanced filters (committee, SEC subdivision, classification, dates)</summary>
-          <div class="row-wrap" style="gap:8px;margin-top:10px;">
-            <select id="srchComm" class="select" style="width:200px;">
+        <div id="srchActiveChips">${renderActiveFilterChipsHtml()}</div>
+
+        <div id="srchFiltersPanel" class="${filtersOpen ? "" : "hidden"}" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--hairline);">
+          <div class="row-wrap" style="gap:8px;">
+            <select id="srchMode" class="select" style="width:155px;" aria-label="Search mode">
+              <option value="auto" ${lastState.mode === "auto" ? "selected" : ""}>Smart auto</option>
+              <option value="drug" ${lastState.mode === "drug" ? "selected" : ""}>Drug / Salt</option>
+              <option value="exact_fdc" ${lastState.mode === "exact_fdc" ? "selected" : ""}>Strict FDC</option>
+              <option value="manufacturer" ${lastState.mode === "manufacturer" ? "selected" : ""}>Manufacturer</option>
+              <option value="committee" ${lastState.mode === "committee" ? "selected" : ""}>Committee</option>
+              <option value="application_number" ${lastState.mode === "application_number" ? "selected" : ""}>File / App No.</option>
+              <option value="full_text" ${lastState.mode === "full_text" ? "selected" : ""}>Full text</option>
+            </select>
+            <select id="srchDrugType" class="select" style="width:135px;" aria-label="Drug type">
+              <option value="all" ${lastState.drug_type === "all" ? "selected" : ""}>All drug types</option>
+              <option value="single" ${lastState.drug_type === "single" ? "selected" : ""}>Single ingredient</option>
+              <option value="fdc" ${lastState.drug_type === "fdc" ? "selected" : ""}>FDC only</option>
+            </select>
+            <select id="srchSort" class="select" style="width:145px;" aria-label="Sort">
+              <option value="relevance" ${lastState.sort === "relevance" ? "selected" : ""}>Sort: Relevance</option>
+              <option value="newest" ${lastState.sort === "newest" ? "selected" : ""}>Newest first</option>
+              <option value="oldest" ${lastState.sort === "oldest" ? "selected" : ""}>Oldest first</option>
+              ${activeTab === "drugs" ? `<option value="records" ${lastState.sort === "records" ? "selected" : ""}>Most records</option><option value="alpha" ${lastState.sort === "alpha" ? "selected" : ""}>A–Z</option>` : ""}
+            </select>
+            <select id="srchComm" class="select" style="width:195px;" aria-label="Committee">
               <option value="">All committees</option>
               ${(opts.committees || []).map((c) => `<option value="${esc(c.code)}" ${lastState.committee === c.code ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
             </select>
-            <select id="srchSub" class="select" style="width:210px;">
-              <option value="">All subdivisions</option>
+            <select id="srchSub" class="select" style="width:205px;" aria-label="SEC subdivision">
+              <option value="">All SEC subdivisions</option>
               ${(opts.subdivisions || []).map((s) => `<option value="${esc(s.name)}" ${lastState.subdivision === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
             </select>
-            <select id="srchCls" class="select" style="width:200px;">
+            <select id="srchCls" class="select" style="width:195px;" aria-label="Classification">
               <option value="">All classifications</option>
               ${(opts.classifications || []).map((cl) => `<option value="${esc(cl)}" ${lastState.classification === cl ? "selected" : ""}>${esc(cl)}</option>`).join("")}
             </select>
-            <input type="text" id="srchMfr" class="input" style="width:180px;" value="${esc(lastState.manufacturer)}" placeholder="Manufacturer" />
-            <input type="date" id="srchFrom" class="input" style="width:140px;" value="${esc(lastState.date_from)}" />
-            <input type="date" id="srchTo" class="input" style="width:140px;" value="${esc(lastState.date_to)}" />
-            <button class="btn btn-outline btn-sm" id="srchResetBtn">Reset</button>
+            <input type="text" id="srchMfr" class="input" style="width:175px;" value="${esc(lastState.manufacturer)}" placeholder="Manufacturer" />
+            <input type="date" id="srchFrom" class="input" style="width:140px;" value="${esc(lastState.date_from)}" aria-label="Date from" />
+            <input type="date" id="srchTo" class="input" style="width:140px;" value="${esc(lastState.date_to)}" aria-label="Date to" />
+            <button type="button" class="btn btn-outline btn-sm" id="srchResetBtn">Reset filters</button>
           </div>
-        </details>
+        </div>
       `;
 
       const qInput = document.getElementById("srchQuery");
       const acBox = document.getElementById("srchAcList");
+      const toggleBtn = document.getElementById("srchFiltersToggleBtn");
+      const panelEl = document.getElementById("srchFiltersPanel");
       let acTimer = null;
       let acItems = [];
       let acActiveIdx = -1;
+
+      if (toggleBtn && panelEl) {
+        toggleBtn.addEventListener("click", () => {
+          filtersOpen = !filtersOpen;
+          panelEl.classList.toggle("hidden", !filtersOpen);
+          toggleBtn.setAttribute("aria-expanded", String(filtersOpen));
+        });
+      }
+
+      function wireChipRemovals() {
+        const chipsWrap = document.getElementById("srchActiveChips");
+        if (!chipsWrap) return;
+        chipsWrap.querySelectorAll("[data-rm-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const k = btn.getAttribute("data-rm-filter");
+            if (k === "intended_use" || k === "drug_type") lastState[k] = "all";
+            else if (k === "mode") lastState.mode = "auto";
+            else if (k === "sort") lastState.sort = "relevance";
+            else if (k) lastState[k] = "";
+            renderSearchControls();
+            runSearch(false);
+          });
+        });
+      }
+      wireChipRemovals();
 
       function closeAc() {
         acBox.classList.add("hidden");
@@ -188,9 +345,7 @@ window.SearchView = (() => {
 
       function highlightAc(idx) {
         acActiveIdx = idx;
-        acBox.querySelectorAll(".ac-item").forEach((el, i) => {
-          el.classList.toggle("active", i === acActiveIdx);
-        });
+        acBox.querySelectorAll(".ac-item").forEach((el, i) => el.classList.toggle("active", i === acActiveIdx));
       }
 
       function selectAcItem(item) {
@@ -280,9 +435,21 @@ window.SearchView = (() => {
         runSearch(false);
       });
 
-      ["srchMode", "srchIntendedUse", "srchDrugType", "srchSort", "srchComm", "srchSub", "srchCls"].forEach((id) => {
+      ["srchMode", "srchIntendedUse", "srchDrugType", "srchSort", "srchComm", "srchSub", "srchCls", "srchFrom", "srchTo"].forEach((id) => {
         const el = document.getElementById(id);
-        if (el) el.addEventListener("change", () => runSearch(false));
+        if (el) {
+          el.addEventListener("change", () => {
+            readControlValues();
+            const chipsSlot = document.getElementById("srchActiveChips");
+            if (chipsSlot) {
+              chipsSlot.innerHTML = renderActiveFilterChipsHtml();
+              wireChipRemovals();
+            }
+            const adv = countActiveAdvancedFilters();
+            if (toggleBtn) toggleBtn.textContent = `Filters${adv ? ` (${adv})` : ""}`;
+            runSearch(false);
+          });
+        }
       });
 
       const resetBtn = document.getElementById("srchResetBtn");
@@ -333,18 +500,18 @@ window.SearchView = (() => {
         confirm_normalized: confirmNormalized ? "true" : "",
       };
 
-      exportBar.innerHTML = `
-        <a class="btn btn-outline btn-xs" href="${esc(CDSCOApi.exportUrl("xlsx", params))}">Export Excel</a>
-        <a class="btn btn-outline btn-xs" href="${esc(CDSCOApi.exportUrl("csv", params))}">CSV</a>
-      `;
+      // Update contextual Topbar Export menu with current search query & filters!
+      if (window.CDSCOApp && window.CDSCOApp.setSearchExportParams) {
+        window.CDSCOApp.setSearchExportParams(params);
+      }
 
-      resultsArea.innerHTML = `<div class="loading-box">${activeTab === "drugs" ? "Searching canonical drugs, FDCs & regulatory records" : "Searching individual regulatory records"}</div>`;
+      resultsArea.innerHTML = `<div class="loading-box">Searching regulatory archive</div>`;
       noticeArea.innerHTML = "";
       metaArea.innerHTML = "";
 
       try {
         if (activeTab === "drugs") {
-          const data = await CDSCOApi.searchDrugs({ ...params, limit: 80 });
+          const data = await CDSCOApi.searchDrugs({ ...params, limit: 150 });
           if (reqId !== searchSeq) return;
           if (data.requires_confirmation) {
             renderConfirmationGate(data);
@@ -363,7 +530,6 @@ window.SearchView = (() => {
         }
       } catch (err) {
         if (reqId !== searchSeq) return;
-        // Section 14: Never confuse a technical/API error with an absence of regulatory evidence!
         const extLinks = {
           google_search: { url: `https://www.google.com/search?q=${encodeURIComponent(`CDSCO ${lastState.query || ""}`)}` },
           cdsco_search: { url: `https://www.google.com/search?q=${encodeURIComponent(`site:cdsco.gov.in ${lastState.query || ""}`)}` },
@@ -372,7 +538,6 @@ window.SearchView = (() => {
           <div class="card card-compact">
             <div class="alert alert-danger" style="margin-bottom:12px;">
               <strong>Search could not be completed due to a technical error. Please retry.</strong>
-              <div class="text-xs" style="margin-top:4px;opacity:0.85;">Technical detail: ${esc(err.message || "Connection error")}</div>
             </div>
             <div class="row-wrap" style="gap:8px;">
               <button class="btn btn-primary btn-sm" id="retrySearchBtn">Retry search</button>
@@ -401,7 +566,6 @@ window.SearchView = (() => {
     }
 
     function renderUnifiedSearchResults(data) {
-      // 1. Notices: Fuzzy correction banner, "Did you mean?" chips, Unresolved FDC warning, Incomplete indexing
       const notices = [];
 
       if (data.fuzzy_correction && data.fuzzy_correction.applied) {
@@ -410,9 +574,9 @@ window.SearchView = (() => {
           <div class="fuzzy-banner">
             <div>
               <strong>${esc(fc.banner || `Showing results for ${fc.corrected_query}.`)}</strong>
-              <span class="text-xs muted" style="margin-left:6px;">Original query: &ldquo;${esc(fc.original_query)}&rdquo;</span>
+              <span class="text-xs muted" style="margin-left:6px;">Original: &ldquo;${esc(fc.original_query)}&rdquo;</span>
             </div>
-            <button class="btn btn-outline btn-xs" id="searchLiteralOrigBtn">Search for original wording</button>
+            <button class="btn btn-outline btn-xs" id="searchLiteralOrigBtn">Search exact wording</button>
           </div>`);
       }
 
@@ -420,11 +584,7 @@ window.SearchView = (() => {
         notices.push(`
           <div class="dym-strip">
             <span class="text-xs muted" style="font-weight:500;">Did you mean?</span>
-            ${data.did_you_mean
-              .map(
-                (c) => `<button class="tab-chip" data-dym-q="${esc(c.canonical_name)}">${esc(c.canonical_name)}</button>`
-              )
-              .join("")}
+            ${data.did_you_mean.map((c) => `<button class="tab-chip" data-dym-q="${esc(c.canonical_name)}">${esc(c.canonical_name)}</button>`).join("")}
           </div>`);
       }
 
@@ -432,12 +592,7 @@ window.SearchView = (() => {
         notices.push(`
           <div class="notice-well" style="border-left:3px solid var(--sem-warn);">
             <strong>Clarification needed:</strong> Could not resolve ingredient(s): <strong>${esc(data.unresolved_ingredients.join(", "))}</strong>.
-            Strict FDC matching does not silently drop unresolved ingredients.
           </div>`);
-      }
-
-      if (data.incomplete_indexing_notice && data.query) {
-        notices.push(`<div class="text-xs muted" style="padding:2px 4px;">&#9432; ${esc(data.incomplete_indexing_notice)}</div>`);
       }
 
       noticeArea.innerHTML = notices.join("");
@@ -460,7 +615,6 @@ window.SearchView = (() => {
         });
       });
 
-      // 2. Headline meta bar
       metaArea.innerHTML = `
         <div class="row-wrap" style="justify-content:space-between;align-items:center;">
           <span>${esc(data.summary_headline || "")}</span>
@@ -491,39 +645,73 @@ window.SearchView = (() => {
 
       let html = `<div class="stack">`;
 
-      // Section 1: Exact Drugs & FDCs
+      // Section 1: Exact Canonical Match (Full-Width Featured Card if single match!)
       if (exact.length) {
-        const exactTitle =
-          data.effective_mode === "strict_fdc"
-            ? `Drugs & FDCs — Exact combination (${exact.length} unique · ${data.exact_regulatory_records} records)`
-            : data.query
-            ? `Drugs & FDCs (${exact.length} canonical match${exact.length === 1 ? "" : "es"})`
-            : `Canonical drugs & FDCs (${(data.unique_drug_count || 0).toLocaleString()} indexed)`;
+        const isSingleFeatured = exact.length === 1 && Boolean(data.query);
+        const exactTitle = isSingleFeatured
+          ? "Exact match"
+          : data.query
+          ? `Matching drugs (${exact.length})`
+          : `Indexed drugs & FDCs (${(data.unique_drug_count || 0).toLocaleString()})`;
         html += `
           <div>
             <div class="field-label" style="margin-bottom:8px;">${esc(exactTitle)}</div>
-            <div class="drug-card-grid">
-              ${exact.map((c) => DrugMonographView.renderDrugCard(c)).join("")}
+            <div class="${isSingleFeatured ? "stack-sm" : "drug-card-grid"}">
+              ${exact.map((c) => DrugMonographView.renderDrugCard(c, { featured: isSingleFeatured })).join("")}
             </div>
           </div>`;
       }
 
-      // Section 2: Related Combinations / FDC Supersets
+      // Section 2: Compact Filterable & Paginated Related FDC Table (Section 4)
       if (related.length) {
+        relFdcState = {
+          all: related,
+          q: "",
+          ingCount: "all",
+          intendedUse: "all",
+          evidence: "all",
+          sort: "relevance",
+          shown: 12,
+        };
         const relTitle =
           data.effective_mode === "strict_fdc"
-            ? `Related larger combinations containing all requested ingredients (${related.length} unique · ${data.related_regulatory_records} records)`
-            : `Related FDCs containing this molecule (${related.length} unique · ${data.related_regulatory_records} records)`;
+            ? `Related larger combinations (${related.length})`
+            : `Related FDCs containing this drug (${related.length})`;
         html += `
-          <div>
-            <div class="field-label" style="margin-bottom:8px;">${esc(relTitle)}</div>
-            <div class="drug-card-grid">
-              ${related.map((c) => DrugMonographView.renderDrugCard(c)).join("")}
+          <section class="card card-compact">
+            <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+              <div class="field-label" style="margin:0;">${esc(relTitle)}</div>
+              <div class="row-wrap" style="gap:6px;flex-wrap:wrap;">
+                <input type="text" id="relFdcSearch" class="input" style="width:190px;height:30px;font-size:12.5px;" placeholder="Filter combinations" />
+                <select id="relFdcIngCount" class="select" style="width:130px;height:30px;font-size:12.5px;">
+                  <option value="all">All counts</option>
+                  <option value="2">2 ingredients</option>
+                  <option value="3">3 ingredients</option>
+                  <option value="4+">4+ ingredients</option>
+                </select>
+                <select id="relFdcUse" class="select" style="width:120px;height:30px;font-size:12.5px;">
+                  <option value="all">All uses</option>
+                  <option value="HUMAN">Human</option>
+                  <option value="VETERINARY">Veterinary</option>
+                </select>
+                <select id="relFdcEv" class="select" style="width:155px;height:30px;font-size:12.5px;">
+                  <option value="all">All evidence</option>
+                  <option value="approval">Approval documented</option>
+                  <option value="warning">Prohibition / restriction</option>
+                  <option value="committee">Committee recs</option>
+                </select>
+                <select id="relFdcSort" class="select" style="width:125px;height:30px;font-size:12.5px;">
+                  <option value="relevance">Relevance</option>
+                  <option value="alpha">A–Z</option>
+                  <option value="records">Most records</option>
+                </select>
+              </div>
             </div>
-          </div>`;
+            <div id="relFdcTableSlot"></div>
+          </section>`;
       }
 
-      // Section 3: Matching Validated Manufacturers (Smart Auto multi-entity separation)
+      // Section 3: Matching Validated Manufacturers
       if (mfrs.length) {
         html += `
           <div class="card card-compact">
@@ -531,24 +719,21 @@ window.SearchView = (() => {
             <div class="row-wrap" style="gap:8px;">
               ${mfrs
                 .map(
-                  (m) => `
-                <button class="tab-chip" data-search-mfr="${esc(m.canonical_name)}">
-                  ${esc(m.canonical_name)} <span class="muted" style="margin-left:4px;">(${m.decision_count})</span>
-                </button>`
+                  (m) => `<button class="tab-chip" data-search-mfr="${esc(m.canonical_name)}">${esc(m.canonical_name)} <span class="muted" style="margin-left:4px;">(${m.decision_count})</span></button>`
                 )
                 .join("")}
             </div>
           </div>`;
       }
 
-      // Section 4: Regulatory Records (Keyword / Full-Text / Application Matches with Highlighting)
+      // Section 4: Regulatory Records (Keyword / Full-Text / Application Matches)
       if (ftsRecs.length) {
         html += `
           <div>
             <div class="field-label" style="margin-bottom:8px;">Regulatory records (${ftsRecs.length}${ftsRecs.length >= 40 ? "+" : ""})</div>
             <div class="stack-sm">
               ${ftsRecs
-                .slice(0, 40)
+                .slice(0, 30)
                 .map(
                   (r) => `
                 <article class="card card-compact" style="cursor:pointer;" data-open-dec="${r.id}">
@@ -564,20 +749,7 @@ window.SearchView = (() => {
                     ${esc(r.drug_name || r.canonical_drug_name || "Regulatory record")}
                     ${r.manufacturer_canonical || r.manufacturer_name ? `<span class="text-xs muted" style="font-weight:400;"> &middot; ${esc(r.manufacturer_canonical || r.manufacturer_name)}</span>` : ""}
                   </div>
-                  <div class="text-xs secondary" style="margin-bottom:8px;">${highlightTermsHtml(r.highlight_snippet || r.recommendation_summary || r.exact_recommendation || "", data.query)}</div>
-                  <div class="row-wrap" style="justify-content:space-between;align-items:center;" onclick="event.stopPropagation()">
-                    <div>
-                      ${
-                        r.canonical_drug_uid
-                          ? `<button class="btn-link text-xs" data-open-monograph="${esc(r.canonical_drug_uid)}">Open ${esc(r.canonical_drug_name || "Drug")} monograph &rarr;</button>`
-                          : ""
-                      }
-                    </div>
-                    <div class="row-wrap" style="gap:6px;">
-                      <button class="btn btn-outline btn-xs" data-open-dec="${r.id}">Details</button>
-                      ${r.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(r.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF</a>` : ""}
-                    </div>
-                  </div>
+                  <div class="text-xs secondary">${highlightTermsHtml(r.highlight_snippet || r.recommendation_summary || r.exact_recommendation || "", data.query)}</div>
                 </article>`
                 )
                 .join("")}
@@ -599,7 +771,7 @@ window.SearchView = (() => {
                     <div class="text-sm" style="font-weight:500;">${highlightTermsHtml(d.title, data.query)}</div>
                     <div class="text-xs muted">${esc(d.committee_code || d.committee_name || "")} &middot; ${esc(d.meeting_date || "—")} &middot; ${d.decision_count || 0} records</div>
                   </div>
-                  ${d.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(d.source_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF</a>` : ""}
+                  ${d.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(d.source_url)}" target="_blank" rel="noopener noreferrer">Source PDF</a>` : ""}
                 </div>`
                 )
                 .join("")}
@@ -614,6 +786,27 @@ window.SearchView = (() => {
       html += `</div>`;
       resultsArea.innerHTML = html;
       DrugMonographView.wireDrugCardActions(resultsArea);
+
+      // Hydrate & wire Related FDC table controls
+      const relSlot = document.getElementById("relFdcTableSlot");
+      if (relSlot && related.length) {
+        renderRelatedFdcTableInto(relSlot);
+        const bindRel = (id, key, isInput = false) => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.addEventListener(isInput ? "input" : "change", () => {
+            relFdcState[key] = el.value;
+            relFdcState.shown = 12;
+            renderRelatedFdcTableInto(relSlot);
+          });
+        };
+        bindRel("relFdcSearch", "q", true);
+        bindRel("relFdcIngCount", "ingCount");
+        bindRel("relFdcUse", "intendedUse");
+        bindRel("relFdcEv", "evidence");
+        bindRel("relFdcSort", "sort");
+      }
+
       resultsArea.querySelectorAll("[data-open-dec]").forEach((el) => {
         el.addEventListener("click", () => window.CDSCOApp.openDecisionModal(Number(el.getAttribute("data-open-dec"))));
       });
@@ -621,9 +814,10 @@ window.SearchView = (() => {
         btn.addEventListener("click", () => {
           const mname = btn.getAttribute("data-search-mfr") || "";
           const qEl = document.getElementById("srchQuery");
-          const mEl = document.getElementById("srchMode");
           if (qEl) qEl.value = mname;
-          if (mEl) mEl.value = "manufacturer";
+          lastState.query = mname;
+          lastState.mode = "manufacturer";
+          renderSearchControls();
           runSearch(false);
         });
       });
@@ -660,7 +854,7 @@ window.SearchView = (() => {
             ${DrugMonographView.intendedUseSelectHtml("azIntendedUse", azState.intended_use, "width:165px;")}
             <select id="azDrugType" class="select" style="width:140px;">
               <option value="all" ${azState.drug_type === "all" ? "selected" : ""}>All types</option>
-              <option value="single" ${azState.drug_type === "single" ? "selected" : ""}>Single salts</option>
+              <option value="single" ${azState.drug_type === "single" ? "selected" : ""}>Single ingredient</option>
               <option value="fdc" ${azState.drug_type === "fdc" ? "selected" : ""}>FDCs only</option>
             </select>
             <select id="azSort" class="select" style="width:140px;">
@@ -706,7 +900,7 @@ window.SearchView = (() => {
     }
 
     async function loadAZ() {
-      resultsArea.innerHTML = `<div class="loading-box">Loading canonical A–Z directory</div>`;
+      resultsArea.innerHTML = `<div class="loading-box">Loading A–Z directory</div>`;
       try {
         const data = await CDSCOApi.getDrugsAZ({
           letter: azState.letter,

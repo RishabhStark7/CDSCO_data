@@ -472,3 +472,29 @@ def test_v4_api_data_quality_review_queue_rollback_and_two_db_sync(tmp_path: Pat
         with peer_db.read_connection() as pconn:
             assert pconn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 4
             assert pconn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 11
+
+
+def test_v4_stereochemical_separation_etodolac_vs_s_plus_etodolac(tmp_path: Path):
+    """Verify racemic Etodolac + Paracetamol and enantiopure S(+) Etodolac + Paracetamol remain distinct."""
+    db = DatabaseManager(tmp_path / "stereo_v4.db")
+    db.initialize()
+    with db.read_connection() as conn:
+        resolver = CanonicalIngredientResolver(conn)
+        racemic = resolver.resolve_decision(
+            {"drug_name": "Etodolac 400mg + Paracetamol IP 500mg tablet", "fdc_composition": "Etodolac + Paracetamol"}
+        )
+        enantiomer = resolver.resolve_decision(
+            {"drug_name": "S (+) Etodolac 150/200/300mg + Paracetamol 500/500/500mg Tablets", "fdc_composition": "Etodolac + Paracetamol"}
+        )
+        ban_racemic = resolver.resolve_decision(
+            {"drug_name": "Fixed Dose Combinations Of Etodolac + Paracetamol", "fdc_composition": "Fixed Dose Combinations Etodolac + Paracetamol"}
+        )
+        ban_s_plus = resolver.resolve_decision(
+            {"drug_name": "S(+) Etodolac + Paracetamol", "fdc_composition": "Etodolac + Paracetamol"}
+        )
+        assert racemic.is_drug_entity and enantiomer.is_drug_entity
+        assert racemic.stable_uid != enantiomer.stable_uid, "Racemic and S(+) Etodolac must NOT merge!"
+        assert racemic.stable_uid == ban_racemic.stable_uid, "Plural FDC prefix should match racemic Etodolac + Paracetamol"
+        assert enantiomer.stable_uid == ban_s_plus.stable_uid, "S(+) Etodolac approval and S(+) Etodolac ban must share identity"
+        assert "S(+)" in (enantiomer.canonical_name or "")
+

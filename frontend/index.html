@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <title>CDSCO Regulatory Intelligence Engine</title>
-  <link rel="stylesheet" href="/static/css/app.css?v=6.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=8.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -19,10 +19,13 @@
       </div>
 
       <nav class="sidebar-nav" id="navList" aria-label="Primary navigation">
-        <div class="nav-section-label">Regulatory index</div>
+        <div class="nav-section-label">Explore</div>
         <div class="nav-group">
           <button class="nav-row active" data-view="overview" data-icon="home">
             <span class="nav-icon-slot"></span><span>Overview</span>
+          </button>
+          <button class="nav-row" data-view="search" data-icon="search">
+            <span class="nav-icon-slot"></span><span>Drug search</span>
           </button>
           <button class="nav-row" data-view="approved" data-icon="checkCircle">
             <span class="nav-icon-slot"></span><span>Approved drugs</span>
@@ -30,37 +33,31 @@
           <button class="nav-row" data-view="restrictions" data-icon="shieldAlert">
             <span class="nav-icon-slot"></span><span>Bans and restrictions</span>
           </button>
-          <button class="nav-row" data-view="search" data-icon="search">
-            <span class="nav-icon-slot"></span><span>Search and A–Z</span>
-          </button>
-          <button class="nav-row" data-view="timeline" data-icon="clock">
-            <span class="nav-icon-slot"></span><span>Drug timeline</span>
-          </button>
         </div>
 
-        <div class="nav-section-label">Records</div>
+        <div class="nav-section-label">Regulatory records</div>
         <div class="nav-group">
-          <button class="nav-row" data-view="manufacturers" data-icon="building">
-            <span class="nav-icon-slot"></span><span>Manufacturers</span>
-          </button>
           <button class="nav-row" data-view="committees" data-icon="layers">
             <span class="nav-icon-slot"></span><span>Committees</span>
           </button>
+          <button class="nav-row" data-view="manufacturers" data-icon="building">
+            <span class="nav-icon-slot"></span><span>Manufacturers</span>
+          </button>
           <button class="nav-row" data-view="library" data-icon="fileText">
-            <span class="nav-icon-slot"></span><span>PDF library</span>
+            <span class="nav-icon-slot"></span><span>Document library</span>
           </button>
         </div>
 
-        <div class="nav-section-label">System</div>
+        <div class="nav-section-label">Tools</div>
         <div class="nav-group">
           <button class="nav-row" data-view="chatbot" data-icon="message">
-            <span class="nav-icon-slot"></span><span>Assistant</span>
+            <span class="nav-icon-slot"></span><span>AI assistant</span>
           </button>
           <button class="nav-row" data-view="data_quality" data-icon="sliders">
-            <span class="nav-icon-slot"></span><span>Data quality</span>
+            <span class="nav-icon-slot"></span><span>Data quality &amp; coverage</span>
           </button>
           <button class="nav-row" data-view="updates" data-icon="refresh">
-            <span class="nav-icon-slot"></span><span>Sync and settings</span>
+            <span class="nav-icon-slot"></span><span>Sync &amp; settings</span>
           </button>
         </div>
       </nav>
@@ -90,7 +87,10 @@
         </div>
 
         <div class="topbar-right">
-          <a class="btn btn-outline btn-sm" id="topbarExportBtn" href="/api/export/xlsx">Export</a>
+          <div class="export-menu-wrap" id="topbarExportWrap">
+            <button class="btn btn-outline btn-sm" id="topbarExportBtn" aria-haspopup="true" aria-expanded="false">Export &#9662;</button>
+            <div class="export-dropdown hidden" id="topbarExportDropdown" role="menu"></div>
+          </div>
         </div>
       </header>
 
@@ -116,6 +116,30 @@
         <button class="btn-icon" id="closeModalBtn" aria-label="Close"></button>
       </div>
       <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Large Split-Pane Regulatory Evidence & Integrated PDF Drill-Down Modal -->
+  <div class="ev-modal-backdrop hidden" id="evidenceModalBackdrop">
+    <div class="ev-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="evModalTitle">
+      <div class="ev-modal-header">
+        <div style="min-width:0;">
+          <h2 id="evModalTitle" style="font-size:17px;font-weight:600;margin:0;">Regulatory evidence</h2>
+          <div class="text-xs muted" id="evModalSub" style="margin-top:2px;"></div>
+        </div>
+        <div class="row-wrap" style="gap:8px;flex-shrink:0;">
+          <button class="btn btn-outline btn-xs hidden" id="evModalFullTabBtn">Open full section</button>
+          <button class="btn-icon" id="evModalCloseBtn" aria-label="Close"></button>
+        </div>
+      </div>
+      <div class="ev-modal-subbar">
+        <span class="text-xs" style="font-weight:500;" id="evModalCount">0 records</span>
+        <input type="text" id="evModalFilterInput" class="input" style="max-width:300px;height:30px;font-size:12.5px;" placeholder="Filter within these records" />
+      </div>
+      <div class="ev-modal-split" id="evModalSplit">
+        <div class="ev-modal-list-pane" id="evModalList"></div>
+        <div class="ev-modal-pdf-pane" id="evModalPdfPane"></div>
+      </div>
     </div>
   </div>
 
@@ -154,22 +178,23 @@
   </section>
 
   <!-- Locally Bundled Scripts -->
-  <script src="/static/js/icons.js?v=7.0"></script>
-  <script src="/static/js/api.js?v=7.0"></script>
-  <script src="/static/js/charts.js?v=7.0"></script>
-  <script src="/static/components/drug_monograph.js?v=7.0"></script>
-  <script src="/static/components/overview.js?v=7.0"></script>
-  <script src="/static/components/approved.js?v=7.0"></script>
-  <script src="/static/components/restrictions.js?v=7.0"></script>
-  <script src="/static/components/search.js?v=7.0"></script>
-  <script src="/static/components/manufacturers.js?v=7.0"></script>
-  <script src="/static/components/committees.js?v=7.0"></script>
-  <script src="/static/components/library.js?v=7.0"></script>
-  <script src="/static/components/timeline.js?v=7.0"></script>
-  <script src="/static/components/chatbot.js?v=7.0"></script>
-  <script src="/static/components/data_quality.js?v=7.0"></script>
-  <script src="/static/components/updates.js?v=7.0"></script>
-  <script src="/static/components/settings.js?v=7.0"></script>
-  <script src="/static/js/app.js?v=7.0"></script>
+  <script src="/static/js/icons.js?v=8.0"></script>
+  <script src="/static/js/api.js?v=8.0"></script>
+  <script src="/static/js/charts.js?v=8.0"></script>
+  <script src="/static/components/evidence_modal.js?v=8.0"></script>
+  <script src="/static/components/drug_monograph.js?v=8.0"></script>
+  <script src="/static/components/overview.js?v=8.0"></script>
+  <script src="/static/components/approved.js?v=8.0"></script>
+  <script src="/static/components/restrictions.js?v=8.0"></script>
+  <script src="/static/components/search.js?v=8.0"></script>
+  <script src="/static/components/manufacturers.js?v=8.0"></script>
+  <script src="/static/components/committees.js?v=8.0"></script>
+  <script src="/static/components/library.js?v=8.0"></script>
+  <script src="/static/components/timeline.js?v=8.0"></script>
+  <script src="/static/components/chatbot.js?v=8.0"></script>
+  <script src="/static/components/data_quality.js?v=8.0"></script>
+  <script src="/static/components/updates.js?v=8.0"></script>
+  <script src="/static/components/settings.js?v=8.0"></script>
+  <script src="/static/js/app.js?v=8.0"></script>
 </body>
 </html>

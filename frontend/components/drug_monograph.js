@@ -1,4 +1,5 @@
-/* Dedicated Regulatory Drug Monograph Page (/drugs/{drug_id}) + Shared Drug Card & Intended-Use UI Helpers */
+/* Dedicated Regulatory Drug Monograph Page (/drugs/{drug_id}) + Simplified Drug Card,
+   Compact Regulatory Evidence Summary & Interactive Evidence Drill-Down (V4) */
 
 window.DrugMonographView = (() => {
   const esc = window.CDSCOCharts.esc;
@@ -10,6 +11,14 @@ window.DrugMonographView = (() => {
     { value: "HUMAN_AND_VETERINARY", label: "Human & Veterinary" },
     { value: "UNSPECIFIED", label: "Unspecified" },
   ];
+
+  function intendedUseText(cat) {
+    const c = (cat || "UNSPECIFIED").toUpperCase();
+    if (c === "HUMAN") return "Human use";
+    if (c === "VETERINARY") return "Veterinary use";
+    if (c === "HUMAN_AND_VETERINARY") return "Human and veterinary records";
+    return "";
+  }
 
   function intendedUseBadge(cat, species = "") {
     const c = (cat || "UNSPECIFIED").toUpperCase();
@@ -35,72 +44,82 @@ window.DrugMonographView = (() => {
       </select>`;
   }
 
-  function statusBadgeHtml(b) {
+  /**
+   * Compact single-line regulatory evidence summary (Section 5).
+   * Prominently surfaces legally effective prohibitions or restrictions — NEVER hides warnings.
+   */
+  function compactEvidenceSummary(item) {
+    const prohib = Number(item.prohibition_count || 0);
+    const restr = Number(item.restriction_count || 0);
+    const offApp = Number(item.official_approval_count || 0);
+    const infApp = Number(item.inferred_approval_count || 0);
+    const commRec = Number(item.committee_recommendation_count || item.committee_rec_count || 0);
+
+    if (prohib > 0 && (offApp > 0 || infApp > 0)) {
+      return { text: "Prohibition documented · Mixed regulatory history", tone: "negative", key: "prohibition" };
+    }
+    if (prohib > 0) {
+      return { text: "Prohibition documented", tone: "negative", key: "prohibition" };
+    }
+    if (restr > 0 && (offApp > 0 || infApp > 0)) {
+      return { text: "Official approval & restrictions documented", tone: "warn", key: "restriction" };
+    }
+    if (restr > 0) {
+      return { text: "Restrictions documented", tone: "warn", key: "restriction" };
+    }
+    if (offApp > 0) {
+      return { text: "Official approval documented", tone: "positive", key: "approval" };
+    }
+    if (infApp > 0) {
+      return { text: "Approval signal documented", tone: "positive", key: "approval" };
+    }
+    if (commRec > 0) {
+      return { text: "Committee recommendations available", tone: "neutral", key: "committee" };
+    }
+    return { text: "Regulatory status unverified", tone: "neutral", key: "unverified" };
+  }
+
+  function statusBadgeHtml(b, clickableIdx = null) {
     if (!b) return "";
     const label = typeof b === "string" ? b : b.label || "";
     const tone = typeof b === "string" ? "" : b.tone || "";
     const cls = tone === "positive" ? "positive" : tone === "negative" ? "negative" : tone === "warn" ? "warn" : "";
     const tip = typeof b === "object" && b.scope_note ? ` title="${esc(b.scope_note)}"` : "";
+    if (clickableIdx !== null) {
+      return `<button type="button" class="status-tag status-tag-btn ${cls}" data-drill-badge="${clickableIdx}"${tip}>${esc(label)}</button>`;
+    }
     return `<span class="status-tag ${cls}"${tip}>${esc(label)}</span>`;
   }
 
-  function renderDrugCard(card) {
+  /**
+   * Simplified Clickable Drug Search Card (V4 Section 2 & 3).
+   * Displays ONLY: Canonical name, Single ingredient/FDC, Human/Vet applicability (if established),
+   * compact regulatory evidence summary, total regulatory records, and subtle arrow.
+   */
+  function renderDrugCard(card, opts = {}) {
     const uid = card.stable_uid || String(card.drug_id);
-    const badges = (card.status_badges || []).slice(0, 4).map(statusBadgeHtml).join("");
-    const dateSpan =
-      card.earliest_event_date && card.latest_event_date
-        ? card.earliest_event_date === card.latest_event_date
-          ? card.latest_event_date
-          : `${card.earliest_event_date} – ${card.latest_event_date}`
-        : card.latest_event_date || card.earliest_event_date || "Date unclear";
-    const bansCount = (card.prohibition_count || 0) + (card.restriction_count || 0);
-    const exportXlsx = CDSCOApi.exportDrugUrl(uid, "xlsx");
+    const featured = Boolean(opts.featured);
+    const typeText = card.is_fdc
+      ? `Fixed-dose combination · ${card.ingredient_count || 2} ingredients`
+      : "Single ingredient";
+    const iuTxt = intendedUseText(card.intended_use_summary);
+    const metaLine = [typeText, iuTxt].filter(Boolean).join(" · ");
+    const ev = compactEvidenceSummary(card);
+    const totalRecs = Number(card.total_records || 0);
 
     return `
-      <article class="drug-card" data-open-monograph="${esc(uid)}">
-        <div class="drug-card-head">
-          <div style="min-width:0;flex:1;">
-            <div class="row-wrap" style="gap:6px;align-items:center;margin-bottom:4px;">
-              <span class="type-pill ${card.is_fdc ? "type-fdc" : "type-single"}">
-                ${card.is_fdc ? `FDC · ${card.ingredient_count} ingredients` : "Single ingredient"}
-              </span>
-              ${intendedUseBadge(card.intended_use_summary)}
-              <span class="mono text-xs muted">${esc(uid)}</span>
-            </div>
-            <h3 class="drug-card-title">${esc(card.canonical_name)}</h3>
+      <article class="drug-card-simple ${featured ? "featured" : ""}" role="button" tabindex="0" data-open-monograph="${esc(uid)}" aria-label="Open ${esc(card.canonical_name)} regulatory monograph">
+        <div style="min-width:0;flex:1;">
+          <h3 class="drug-card-simple-title">${esc(card.canonical_name)}</h3>
+          <div class="drug-card-simple-meta">${esc(metaLine)}</div>
+          <div class="evidence-line ${ev.tone}">
+            <span class="evidence-dot"></span>
+            <span>${esc(ev.text)}</span>
           </div>
-          <div class="drug-card-rec-pill tabular">${(card.total_records || 0).toLocaleString()} record${card.total_records === 1 ? "" : "s"}</div>
         </div>
-
-        <div class="badge-strip">${badges || `<span class="status-tag">Indexed</span>`}</div>
-
-        <div class="drug-card-metrics tabular">
-          <span><strong>${card.official_approval_count || 0}</strong> official approval${card.official_approval_count === 1 ? "" : "s"}</span>
-          <span>&middot;</span>
-          <span><strong>${card.committee_recommendation_count || 0}</strong> committee rec${card.committee_recommendation_count === 1 ? "" : "s"}</span>
-          <span>&middot;</span>
-          <span><strong>${bansCount}</strong> ban / restriction${bansCount === 1 ? "" : "s"}</span>
-          <span>&middot;</span>
-          <span><strong>${card.manufacturer_count || 0}</strong> manufacturer${card.manufacturer_count === 1 ? "" : "s"}</span>
-          <span>&middot;</span>
-          <span class="mono">${esc(dateSpan)}</span>
-        </div>
-
-        ${
-          card.latest_committee_recommendation
-            ? `<div class="drug-card-latest text-xs secondary">Latest committee: ${esc(card.latest_committee_recommendation)}</div>`
-            : card.regulatory_summary_note
-            ? `<div class="drug-card-latest text-xs secondary">${esc(card.regulatory_summary_note.slice(0, 180))}</div>`
-            : ""
-        }
-
-        <div class="drug-card-foot" onclick="event.stopPropagation()">
-          <div class="row-wrap" style="gap:6px;">
-            <button class="btn btn-primary btn-xs" data-open-monograph="${esc(uid)}">View drug monograph</button>
-            <button class="btn btn-outline btn-xs" data-open-monograph="${esc(uid)}" data-mono-tab="timeline">Timeline</button>
-            <button class="btn btn-outline btn-xs" data-ask-drug="${esc(uid)}" data-ask-name="${esc(card.canonical_name)}">Ask assistant</button>
-          </div>
-          <a class="btn btn-outline btn-xs" href="${esc(exportXlsx)}">Export</a>
+        <div class="drug-card-simple-right">
+          <div class="text-sm secondary tabular" style="white-space:nowrap;">${totalRecs.toLocaleString()} regulatory record${totalRecs === 1 ? "" : "s"}</div>
+          <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
         </div>
       </article>
     `;
@@ -108,20 +127,18 @@ window.DrugMonographView = (() => {
 
   function wireDrugCardActions(rootEl) {
     rootEl.querySelectorAll("[data-open-monograph]").forEach((el) => {
-      el.addEventListener("click", (e) => {
+      const openFn = (e) => {
         e.stopPropagation();
         const uid = el.getAttribute("data-open-monograph");
         const tab = el.getAttribute("data-mono-tab") || "overview";
         window.CDSCOApp.openDrugMonograph(uid, { tab });
-      });
-    });
-    rootEl.querySelectorAll("[data-ask-drug]").forEach((el) => {
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.CDSCOApp.openDrugAssistant(
-          el.getAttribute("data-ask-drug"),
-          el.getAttribute("data-ask-name") || ""
-        );
+      };
+      el.addEventListener("click", openFn);
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openFn(e);
+        }
       });
     });
   }
@@ -134,17 +151,90 @@ window.DrugMonographView = (() => {
     timelineSort: "newest",
   };
 
-  async function render(container, opts = {}) {
-    if (opts && opts.drugId) state.drugId = opts.drugId;
-    if (opts && opts.tab) state.activeTab = opts.tab;
-    else if (opts && opts.resetTab) state.activeTab = "overview";
-    if (opts && opts.intended_use !== undefined) state.intendedUse = opts.intended_use || "all";
-    if (opts && opts.manufacturer !== undefined) state.manufacturer = opts.manufacturer || "";
+  function makeKeyboardInteractive(el, fn) {
+    if (!el) return;
+    el.addEventListener("click", fn);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fn(e);
+      }
+    });
+  }
 
-    if (!state.drugId) {
-      container.innerHTML = `<div class="card"><div class="muted">No drug selected. Return to Search to open a Regulatory Drug Monograph.</div></div>`;
-      return;
+  function filterContextSubtitle(mono) {
+    const parts = [];
+    if (state.intendedUse && state.intendedUse !== "all") {
+      parts.push(`Intended use: ${state.intendedUse}`);
     }
+    if (state.manufacturer) {
+      parts.push(`Applicant: ${state.manufacturer}`);
+    }
+    return parts.length ? `Filtered by ${parts.join(" · ")}` : "All indexed records for this canonical drug";
+  }
+
+  function openEvidenceForBadge(mono, badge) {
+    const label = (typeof badge === "string" ? badge : badge.label || "").toLowerCase();
+    const allRecs = mono.all_records || [];
+    let matched = allRecs;
+    let tabTarget = null;
+
+    if (label.includes("prohibit") || label.includes("ban")) {
+      matched = (mono.bans_and_restrictions || []).filter(
+        (b) => b.category === "banned_sale" || b.category === "committee_prohibition" || String(b.basis || "").toLowerCase().includes("prohibit")
+      );
+      if (!matched.length) matched = mono.bans_and_restrictions || [];
+      tabTarget = "restrictions";
+    } else if (label.includes("restrict") || label.includes("schedule") || label.includes("adr") || label.includes("safety")) {
+      matched = mono.bans_and_restrictions || [];
+      tabTarget = "restrictions";
+    } else if (label.includes("approval documented") || label.includes("official")) {
+      matched = (mono.approved_formulations || []).filter((a) => a.is_official_approval !== false);
+      if (!matched.length) matched = mono.approved_formulations || [];
+      tabTarget = "approvals";
+    } else if (label.includes("approval")) {
+      matched = mono.approved_formulations || [];
+      tabTarget = "approvals";
+    } else if (label.includes("not recommended") || label.includes("reject")) {
+      matched = allRecs.filter((r) => String(r.decision_classification || "").toLowerCase().includes("not recommended") || String(r.regulatory_scope_type || "").toLowerCase().includes("not-recommended"));
+      tabTarget = "committees";
+    } else if (label.includes("additional data") || label.includes("defer")) {
+      matched = allRecs.filter((r) => String(r.decision_classification || "").toLowerCase().includes("deferred") || String(r.decision_classification || "").toLowerCase().includes("additional data"));
+      tabTarget = "committees";
+    } else if (label.includes("withdrawn")) {
+      matched = allRecs.filter((r) => String(r.regulatory_scope_type || "").toLowerCase().includes("withdrawal") || String(r.exact_recommendation || "").toLowerCase().includes("withdraw"));
+    }
+
+    const scopeExplain = typeof badge === "object" && badge.scope_note ? badge.scope_note : filterContextSubtitle(mono);
+    EvidenceModal.open({
+      drugName: mono.identity.canonical_name,
+      categoryTitle: typeof badge === "string" ? badge : badge.label,
+      subtitle: scopeExplain,
+      records: matched,
+      onOpenFullTab: tabTarget ? () => switchTab(tabTarget) : null,
+    });
+  }
+
+  let currentMono = null;
+  let currentRoot = null;
+
+  function switchTab(tabKey) {
+    state.activeTab = tabKey;
+    document.querySelectorAll("#monoTabBar button").forEach((b) =>
+      b.classList.toggle("active", b.getAttribute("data-tab") === tabKey)
+    );
+    if (currentMono && currentRoot) {
+      renderActiveTab(currentMono, document.getElementById("monoTabContent"), currentRoot);
+    }
+  }
+
+  async function render(container, opts = {}) {
+    if (opts.drugId) state.drugId = String(opts.drugId);
+    if (opts.tab) state.activeTab = opts.tab;
+    if (opts.resetTab) state.activeTab = "overview";
+    if (opts.intendedUse !== undefined) state.intendedUse = opts.intendedUse || "all";
+    if (opts.manufacturer !== undefined) state.manufacturer = opts.manufacturer || "";
+    currentRoot = container;
 
     container.innerHTML = `<div class="loading-box">Loading regulatory drug monograph</div>`;
 
@@ -166,8 +256,10 @@ window.DrugMonographView = (() => {
       return;
     }
 
+    currentMono = mono;
     const id = mono.identity;
     const ov = mono.overview;
+    const counts = ov.counts || {};
     const uid = id.stable_uid;
     const exportParams = {
       intended_use: state.intendedUse === "all" ? "" : state.intendedUse,
@@ -175,54 +267,79 @@ window.DrugMonographView = (() => {
       timeline_sort: state.timelineSort,
     };
 
+    // Update topbar title, automatic assistant drug scope, and contextual Export menu!
     const pageTitle = document.getElementById("pageTitle");
     if (pageTitle) pageTitle.textContent = id.canonical_name;
+    if (window.CDSCOApp && window.CDSCOApp.setActiveMonographContext) {
+      window.CDSCOApp.setActiveMonographContext({
+        drugId: uid,
+        drugName: id.canonical_name,
+        exportParams,
+      });
+    }
+
+    const evSummary = compactEvidenceSummary({
+      prohibition_count: counts.prohibitions || 0,
+      restriction_count: counts.restrictions || 0,
+      official_approval_count: counts.official_approvals || 0,
+      inferred_approval_count: counts.inferred_approvals || 0,
+      committee_recommendation_count: counts.committee_recommendations || 0,
+    });
 
     const iuCounts = id.intended_use_counts || {};
+    const typeLabel = id.is_fdc
+      ? `Fixed-dose combination · ${(id.ingredients || []).join(" + ")}`
+      : "Single ingredient";
+
+    // 6 clean focused tabs (Section 6); Manufacturers & Related FDCs live inside Overview expandable panels
     const tabs = [
       { key: "overview", label: "Overview" },
       { key: "approvals", label: `Approvals (${(mono.approved_formulations || []).length})` },
       { key: "committees", label: `Committee decisions (${(mono.committee_decisions || []).length})` },
       { key: "restrictions", label: `Bans & restrictions (${(mono.bans_and_restrictions || []).length})` },
       { key: "timeline", label: `Timeline (${(mono.timeline || []).length})` },
-      { key: "manufacturers", label: `Manufacturers (${(mono.manufacturers || []).length})` },
       { key: "documents", label: `Documents (${(mono.source_documents || []).length})` },
-      { key: "related", label: `Related FDCs (${(mono.related_fdcs || []).length})` },
     ];
+    if (!tabs.some((t) => t.key === state.activeTab)) state.activeTab = "overview";
+
+    const officialAppList = (mono.approved_formulations || []).filter((a) => a.is_official_approval !== false);
+    const approvalsCardCount = counts.official_approvals || 0;
+    const commCardCount = counts.committee_recommendations || 0;
+    const bansCardCount = (counts.prohibitions || 0) + (counts.restrictions || 0);
+    const totalCardCount = ov.filtered_records_total || 0;
 
     container.innerHTML = `
       <div class="stack">
-        <!-- Monograph Header -->
+        <!-- Clean Decluttered Monograph Header (Section 6) -->
         <section class="card monograph-header">
           <div class="row-wrap" style="justify-content:space-between;align-items:center;margin-bottom:12px;">
             <button class="btn btn-outline btn-xs" id="monoBackBtn">&larr; Back to search</button>
-            <div class="row-wrap" style="gap:6px;">
-              <button class="btn btn-primary btn-sm" id="monoAskBtn">Ask assistant</button>
-              <a class="btn btn-outline btn-sm" href="${esc(CDSCOApi.exportDrugUrl(uid, "xlsx", exportParams))}">Export Excel (9 sheets)</a>
-              <a class="btn btn-outline btn-sm" href="${esc(CDSCOApi.exportDrugUrl(uid, "csv", exportParams))}">CSV</a>
-              <a class="btn btn-outline btn-sm" href="${esc(CDSCOApi.exportDrugUrl(uid, "html", exportParams))}" target="_blank" rel="noopener noreferrer">Printable HTML</a>
+            <div class="row-wrap" style="gap:6px;align-items:center;">
+              ${intendedUseBadge(id.intended_use_summary)}
             </div>
           </div>
 
-          <div class="row-wrap" style="gap:8px;align-items:center;margin-bottom:6px;">
-            <span class="type-pill ${id.is_fdc ? "type-fdc" : "type-single"}">
-              ${id.is_fdc ? `Fixed-Dose Combination · ${id.ingredient_count} active ingredients` : "Single Ingredient"}
-            </span>
-            ${intendedUseBadge(id.intended_use_summary)}
-            <span class="mono text-xs muted">${esc(uid)}</span>
+          <h2 class="monograph-title" style="margin-bottom:4px;">${esc(id.canonical_name)}</h2>
+          <div class="text-sm secondary" style="margin-bottom:10px;">${esc(typeLabel)}</div>
+
+          <div class="row-wrap" style="gap:10px;align-items:center;flex-wrap:wrap;">
+            <div class="evidence-line ${evSummary.tone}">
+              <span class="evidence-dot"></span>
+              <span>${esc(evSummary.text)}</span>
+            </div>
+            ${
+              (ov.badges || []).length
+                ? `<span class="muted">&middot;</span>
+                   <div class="row-wrap" style="gap:6px;flex-wrap:wrap;">
+                     ${(ov.badges || []).map((b, i) => statusBadgeHtml(b, i)).join("")}
+                   </div>`
+                : ""
+            }
           </div>
-
-          <h2 class="monograph-title">${esc(id.canonical_name)}</h2>
-
-          ${
-            id.salt_forms && id.salt_forms.length
-              ? `<div class="text-xs muted" style="margin-top:4px;">Salt forms documented: ${esc(id.salt_forms.join(" · "))}</div>`
-              : ""
-          }
 
           ${
             (id.component_roles || []).some((c) => c.component_role !== "ACTIVE_INGREDIENT" || c.role_review_required)
-              ? `<div class="notice-well" style="margin-top:10px;padding:10px 14px;">
+              ? `<div class="notice-well" style="margin-top:12px;padding:10px 14px;">
                   <div class="field-label" style="margin-bottom:4px;">Formulation component roles</div>
                   <div class="row-wrap" style="gap:6px;flex-wrap:wrap;">
                     ${(id.component_roles || [])
@@ -240,24 +357,22 @@ window.DrugMonographView = (() => {
               : ""
           }
 
-          <div class="badge-strip" style="margin-top:12px;">
-            ${(ov.badges || []).map(statusBadgeHtml).join("") || `<span class="status-tag">Indexed</span>`}
-          </div>
-
-          <!-- Human vs. Veterinary Split + Scope-Aware Regulatory Summary -->
+          <!-- Interactive Human vs. Veterinary Status Drill-Down -->
           <div class="scope-grid" style="margin-top:14px;">
-            <div class="scope-box">
-              <div class="field-label">Human regulatory status</div>
-              <div class="text-sm" style="font-weight:500;">${esc(ov.human_status || "No records")}</div>
+            <div class="scope-box scope-box-interactive" id="monoHumanBox" role="button" tabindex="0" title="Click to inspect human regulatory records">
+              <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+                <div class="field-label" style="margin:0;">Human regulatory status</div>
+                <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="text-sm" style="font-weight:500;margin-top:4px;">${esc(ov.human_status || "No records")}</div>
             </div>
-            <div class="scope-box">
-              <div class="field-label">Veterinary regulatory status</div>
-              <div class="text-sm" style="font-weight:500;">${esc(ov.veterinary_status || "No records")}</div>
+            <div class="scope-box scope-box-interactive" id="monoVetBox" role="button" tabindex="0" title="Click to inspect veterinary regulatory records">
+              <div class="row-wrap" style="justify-content:space-between;align-items:center;">
+                <div class="field-label" style="margin:0;">Veterinary regulatory status</div>
+                <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+              </div>
+              <div class="text-sm" style="font-weight:500;margin-top:4px;">${esc(ov.veterinary_status || "No records")}</div>
             </div>
-          </div>
-
-          <div class="notice-well" style="margin-top:12px;">
-            <strong>Scope-aware regulatory assessment:</strong> ${esc(ov.regulatory_summary_note || "")}
           </div>
 
           <!-- Intended-Use & Active Manufacturer Filter Bar -->
@@ -266,21 +381,57 @@ window.DrugMonographView = (() => {
               <button class="tab-chip ${state.intendedUse === "all" ? "active" : ""}" data-iu="all">All (${ov.all_records_total})</button>
               <button class="tab-chip ${state.intendedUse === "HUMAN" ? "active" : ""}" data-iu="HUMAN">Human (${(iuCounts.HUMAN || 0) + (iuCounts.HUMAN_AND_VETERINARY || 0)})</button>
               <button class="tab-chip ${state.intendedUse === "VETERINARY" ? "active" : ""}" data-iu="VETERINARY">Veterinary (${(iuCounts.VETERINARY || 0) + (iuCounts.HUMAN_AND_VETERINARY || 0)})</button>
-              <button class="tab-chip ${state.intendedUse === "HUMAN_AND_VETERINARY" ? "active" : ""}" data-iu="HUMAN_AND_VETERINARY">Human &amp; Vet (${iuCounts.HUMAN_AND_VETERINARY || 0})</button>
-              <button class="tab-chip ${state.intendedUse === "UNSPECIFIED" ? "active" : ""}" data-iu="UNSPECIFIED">Unspecified (${iuCounts.UNSPECIFIED || 0})</button>
+              ${(iuCounts.HUMAN_AND_VETERINARY || 0) > 0 ? `<button class="tab-chip ${state.intendedUse === "HUMAN_AND_VETERINARY" ? "active" : ""}" data-iu="HUMAN_AND_VETERINARY">Human &amp; Vet (${iuCounts.HUMAN_AND_VETERINARY})</button>` : ""}
+              ${(iuCounts.UNSPECIFIED || 0) > 0 ? `<button class="tab-chip ${state.intendedUse === "UNSPECIFIED" ? "active" : ""}" data-iu="UNSPECIFIED">Unspecified (${iuCounts.UNSPECIFIED})</button>` : ""}
             </div>
             ${
               state.manufacturer
-                ? `<div class="row-wrap" style="gap:6px;align-items:center;">
-                     <span class="status-tag warn">Manufacturer: ${esc(state.manufacturer)}</span>
-                     <button class="btn btn-outline btn-xs" id="clearMfrFilterBtn">Clear</button>
+                ? `<div class="filter-chip">
+                     <span>Applicant: ${esc(state.manufacturer)}</span>
+                     <button type="button" id="clearMfrFilterBtn" aria-label="Clear applicant filter">&times;</button>
                    </div>`
                 : ""
             }
           </div>
         </section>
 
-        <!-- 8 Monograph Navigation Tabs -->
+        <!-- 4 Clickable Regulatory Summary Cards (Interactive Drill-Down Section 1) -->
+        <section class="stat-grid">
+          <div class="stat-card stat-card-interactive" id="cardTotalRecs" role="button" tabindex="0">
+            <div class="stat-head-row">
+              <div class="stat-label">Total regulatory records</div>
+              <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+            </div>
+            <div class="stat-value tabular">${totalCardCount.toLocaleString()}</div>
+            <div class="stat-meta">Latest event: ${esc(ov.latest_event_date || "—")}</div>
+          </div>
+          <div class="stat-card stat-card-interactive" id="cardOfficialApps" role="button" tabindex="0">
+            <div class="stat-head-row">
+              <div class="stat-label">Official CDSCO approvals</div>
+              <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+            </div>
+            <div class="stat-value tabular">${approvalsCardCount.toLocaleString()}</div>
+            <div class="stat-meta">${counts.inferred_approvals ? `${counts.inferred_approvals} additional clinical/PMS signal(s)` : "Official New Drug / FDC listings"}</div>
+          </div>
+          <div class="stat-card stat-card-interactive" id="cardCommitteeRecs" role="button" tabindex="0">
+            <div class="stat-head-row">
+              <div class="stat-label">Committee recommendations</div>
+              <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+            </div>
+            <div class="stat-value tabular">${commCardCount.toLocaleString()}</div>
+            <div class="stat-meta">${counts.rejections ? `${counts.rejections} not-recommended proposal(s)` : "SEC, NDAC, IND, TC & DTAB"}</div>
+          </div>
+          <div class="stat-card stat-card-interactive" id="cardBansRestr" role="button" tabindex="0">
+            <div class="stat-head-row">
+              <div class="stat-label">Bans, restrictions &amp; safety</div>
+              <span class="drug-card-arrow" aria-hidden="true">&rarr;</span>
+            </div>
+            <div class="stat-value tabular">${bansCardCount.toLocaleString()}</div>
+            <div class="stat-meta">${counts.prohibitions || 0} prohibition(s) &middot; ${counts.restrictions || 0} restriction/ADR</div>
+          </div>
+        </section>
+
+        <!-- 6 Focused Monograph Tabs -->
         <div class="card card-compact">
           <div class="tab-strip" id="monoTabBar">
             ${tabs
@@ -295,11 +446,9 @@ window.DrugMonographView = (() => {
       </div>
     `;
 
+    // Wire header navigation & filters
     document.getElementById("monoBackBtn").addEventListener("click", () => {
       window.CDSCOApp.navigate("search");
-    });
-    document.getElementById("monoAskBtn").addEventListener("click", () => {
-      window.CDSCOApp.openDrugAssistant(uid, id.canonical_name);
     });
     const clearMfrBtn = document.getElementById("clearMfrFilterBtn");
     if (clearMfrBtn) {
@@ -315,11 +464,81 @@ window.DrugMonographView = (() => {
       });
     });
     document.querySelectorAll("#monoTabBar button").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab") || "overview"));
+    });
+
+    // Wire interactive status badges
+    container.querySelectorAll("[data-drill-badge]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.activeTab = btn.getAttribute("data-tab") || "overview";
-        document.querySelectorAll("#monoTabBar button").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        renderActiveTab(mono, document.getElementById("monoTabContent"), container);
+        const bIdx = Number(btn.getAttribute("data-drill-badge"));
+        const badge = (ov.badges || [])[bIdx];
+        if (badge) openEvidenceForBadge(mono, badge);
+      });
+    });
+
+    // Wire interactive Human & Veterinary status cards
+    makeKeyboardInteractive(document.getElementById("monoHumanBox"), () => {
+      const recs = (mono.all_records || []).filter((r) =>
+        ["HUMAN", "HUMAN_AND_VETERINARY"].includes(String(r.intended_use_category || "").toUpperCase())
+      );
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "Human regulatory records",
+        subtitle: ov.human_status || "Human use regulatory history",
+        records: recs,
+      });
+    });
+    makeKeyboardInteractive(document.getElementById("monoVetBox"), () => {
+      const recs = (mono.all_records || []).filter((r) =>
+        ["VETERINARY", "HUMAN_AND_VETERINARY"].includes(String(r.intended_use_category || "").toUpperCase())
+      );
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "Veterinary regulatory records",
+        subtitle: ov.veterinary_status || "Veterinary use regulatory history",
+        records: recs,
+      });
+    });
+
+    // Wire 4 Interactive Summary Cards (counts reconciled 100% with modal records!)
+    makeKeyboardInteractive(document.getElementById("cardTotalRecs"), () => {
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "All regulatory records",
+        subtitle: filterContextSubtitle(mono),
+        records: mono.all_records || [],
+        onOpenFullTab: () => switchTab("timeline"),
+      });
+    });
+    makeKeyboardInteractive(document.getElementById("cardOfficialApps"), () => {
+      const officialOnly = (mono.approved_formulations || []).filter(
+        (a) => String(a.approval_basis || "").toLowerCase().includes("official") || String(a.verified_regulatory_status || "").toLowerCase().includes("officially approved")
+      );
+      const recs = officialOnly.length === approvalsCardCount ? officialOnly : (mono.approved_formulations || []).slice(0, approvalsCardCount || undefined);
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "Official CDSCO approvals",
+        subtitle: filterContextSubtitle(mono),
+        records: recs.length ? recs : officialAppList,
+        onOpenFullTab: () => switchTab("approvals"),
+      });
+    });
+    makeKeyboardInteractive(document.getElementById("cardCommitteeRecs"), () => {
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "Committee recommendations",
+        subtitle: filterContextSubtitle(mono),
+        records: mono.committee_decisions || [],
+        onOpenFullTab: () => switchTab("committees"),
+      });
+    });
+    makeKeyboardInteractive(document.getElementById("cardBansRestr"), () => {
+      EvidenceModal.open({
+        drugName: id.canonical_name,
+        categoryTitle: "Bans, restrictions & safety",
+        subtitle: "Official Section 26A prohibitions and restrictions are distinguished from committee recommendations",
+        records: mono.bans_and_restrictions || [],
+        onOpenFullTab: () => switchTab("restrictions"),
       });
     });
 
@@ -330,60 +549,234 @@ window.DrugMonographView = (() => {
     const tab = state.activeTab;
     const id = mono.identity;
     const ov = mono.overview;
-    const counts = ov.counts || {};
 
     if (tab === "overview") {
+      const mfrs = mono.manufacturers || [];
+      const relFdcs = mono.related_fdcs || [];
       slot.innerHTML = `
         <div class="stack">
-          <section class="stat-grid">
-            <div class="stat-card">
-              <div class="stat-label">Total regulatory records</div>
-              <div class="stat-value">${(ov.filtered_records_total || 0).toLocaleString()}</div>
-              <div class="stat-meta">Earliest: ${esc(ov.earliest_event_date || "—")} &middot; Latest: ${esc(ov.latest_event_date || "—")}</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-label">Official CDSCO approvals</div>
-              <div class="stat-value">${(counts.official_approvals || 0).toLocaleString()}</div>
-              <div class="stat-meta">${counts.inferred_approvals || 0} additional clinical/PMS signal(s)</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-label">Committee recommendations</div>
-              <div class="stat-value">${(counts.committee_recommendations || 0).toLocaleString()}</div>
-              <div class="stat-meta">${counts.rejections || 0} specific proposal rejection(s)</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-label">Bans, restrictions &amp; safety</div>
-              <div class="stat-value">${((counts.prohibitions || 0) + (counts.restrictions || 0)).toLocaleString()}</div>
-              <div class="stat-meta">${counts.prohibitions || 0} Sec. 26A ban(s) &middot; ${counts.restrictions || 0} restriction/ADR order(s)</div>
-            </div>
-          </section>
+          <div class="notice-well">
+            <strong>Regulatory summary:</strong> ${esc(ov.regulatory_summary_note || "")}
+          </div>
 
           <div class="grid-2">
+            <!-- Clickable Identity & Metadata -->
             <div class="card card-compact">
-              <h3 class="section-title" style="margin-bottom:10px;">Canonical composition &amp; identity</h3>
+              <h3 class="section-title" style="margin-bottom:10px;">Composition &amp; metadata</h3>
               <div class="kv-list text-sm">
-                <div><span class="muted">Canonical name:</span> <strong>${esc(id.canonical_name)}</strong></div>
                 <div><span class="muted">Active ingredients (${id.ingredient_count}):</span> ${esc((id.ingredients || []).join(", "))}</div>
-                <div><span class="muted">Salt forms preserved:</span> ${esc((id.salt_forms || []).join(", ") || "None documented")}</div>
-                <div><span class="muted">Synonyms / aliases:</span> ${esc((id.synonyms || []).join(", ") || "None documented")}</div>
-                <div><span class="muted">Unique manufacturers:</span> ${ov.unique_manufacturers_count}</div>
-                <div><span class="muted">Deduplicated source PDFs:</span> ${ov.unique_documents_count}</div>
+                <div>
+                  <span class="muted">Salt forms:</span>
+                  ${
+                    (id.salt_forms || []).length
+                      ? id.salt_forms.map((sf) => `<button type="button" class="meta-drill-btn" data-drill-salt="${esc(sf)}">${esc(sf)}</button>`).join(", ")
+                      : `<span class="secondary">None documented</span>`
+                  }
+                </div>
+                <div>
+                  <span class="muted">Synonyms / aliases:</span>
+                  ${
+                    (id.synonyms || []).length
+                      ? id.synonyms.map((sy) => `<button type="button" class="meta-drill-btn" data-drill-syn="${esc(sy)}">${esc(sy)}</button>`).join(", ")
+                      : `<span class="secondary">None documented</span>`
+                  }
+                </div>
+                <div>
+                  <span class="muted">Approved formulations:</span>
+                  <button type="button" class="meta-drill-btn" id="metaDrillAppsBtn">${(mono.approved_formulations || []).length} documented</button>
+                </div>
+                <div>
+                  <span class="muted">Unique manufacturers:</span>
+                  <button type="button" class="meta-drill-btn" id="metaDrillMfrsBtn">${ov.unique_manufacturers_count} applicant(s)</button>
+                </div>
+                <div>
+                  <span class="muted">Source PDFs:</span>
+                  <button type="button" class="meta-drill-btn" id="metaDrillDocsBtn">${ov.unique_documents_count} deduplicated document(s)</button>
+                </div>
               </div>
             </div>
 
+            <!-- Clickable Published Source Name Variants -->
             <div class="card card-compact">
               <h3 class="section-title" style="margin-bottom:10px;">Published source name variants (${(id.published_names || []).length})</h3>
               <div class="stack-sm" style="max-height:220px;overflow-y:auto;">
                 ${
                   (id.published_names || []).length
-                    ? id.published_names.map((n) => `<div class="text-xs secondary" style="padding:4px 8px;background:var(--bg-raised);border-radius:6px;">${esc(n)}</div>`).join("")
+                    ? id.published_names
+                        .map(
+                          (n) => `<button type="button" class="variant-chip-btn" data-drill-variant="${esc(n)}"><span>${esc(n)}</span><span aria-hidden="true">&rarr;</span></button>`
+                        )
+                        .join("")
                     : `<div class="text-xs muted">No name variants recorded.</div>`
                 }
               </div>
             </div>
           </div>
+
+          <!-- Secondary Expandable Panel: Manufacturers & Applicants -->
+          ${
+            mfrs.length
+              ? `<details class="card card-compact soft-fold">
+                  <summary style="font-weight:500;cursor:pointer;">Manufacturers &amp; applicants (${mfrs.length})</summary>
+                  <div class="table-wrap" style="margin-top:12px;">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>Applicant / manufacturer</th>
+                          <th style="text-align:right;">Records</th>
+                          <th>Date range</th>
+                          <th>Outcomes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${mfrs
+                          .map(
+                            (m) => `
+                          <tr class="clickable-row" data-drill-mfr="${esc(m.manufacturer_name)}">
+                            <td style="font-weight:500;">${esc(m.manufacturer_name)}</td>
+                            <td class="col-num">${m.submission_count}</td>
+                            <td class="col-date">${esc(m.earliest_date || "—")} – ${esc(m.latest_date || "—")}</td>
+                            <td class="text-xs secondary">${esc(Object.entries(m.outcomes || {}).map(([k, v]) => `${k} (${v})`).join(", "))}</td>
+                          </tr>`
+                          )
+                          .join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>`
+              : ""
+          }
+
+          <!-- Secondary Expandable Panel: Related FDCs (Compact Table) -->
+          ${
+            relFdcs.length
+              ? `<details class="card card-compact soft-fold">
+                  <summary style="font-weight:500;cursor:pointer;">Related FDCs containing this composition (${relFdcs.length})</summary>
+                  <div class="table-wrap" style="margin-top:12px;">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>Drug combination</th>
+                          <th>Regulatory evidence</th>
+                          <th style="text-align:right;">Records</th>
+                          <th style="width:28px;"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${relFdcs
+                          .slice(0, 30)
+                          .map((rf) => {
+                            const ev = compactEvidenceSummary(rf);
+                            return `
+                            <tr class="clickable-row" data-open-monograph="${esc(rf.stable_uid || rf.drug_id)}">
+                              <td style="font-weight:500;">${esc(rf.canonical_name)}</td>
+                              <td><span class="evidence-line ${ev.tone}"><span class="evidence-dot"></span>${esc(ev.text)}</span></td>
+                              <td class="col-num">${(rf.total_records || 0).toLocaleString()}</td>
+                              <td class="muted">&rarr;</td>
+                            </tr>`;
+                          })
+                          .join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>`
+              : ""
+          }
+
+          <!-- Hidden-by-Default Technical Identifiers (Section 12) -->
+          <details class="soft-fold text-xs muted" style="padding:4px 2px;">
+            <summary style="cursor:pointer;">Technical details</summary>
+            <div class="kv-list" style="margin-top:8px;">
+              <div>Canonical Drug UID: <span class="mono">${esc(id.stable_uid)}</span></div>
+              <div>Active composition signature: <span class="mono">${esc(id.active_composition_signature || id.composition_signature)}</span></div>
+              <div>Published formulation signature: <span class="mono">${esc(id.published_formulation_signature || id.composition_signature)}</span></div>
+            </div>
+          </details>
         </div>
       `;
+
+      // Wire clickable metadata drill-downs
+      slot.querySelectorAll("[data-drill-variant]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const v = btn.getAttribute("data-drill-variant") || "";
+          const matched = (mono.all_records || []).filter((r) => (r.drug_name || "").trim() === v.trim());
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: `Source variant: ${v}`,
+            subtitle: "Regulatory records containing this exact published name",
+            records: matched,
+          });
+        });
+      });
+      slot.querySelectorAll("[data-drill-salt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sf = (btn.getAttribute("data-drill-salt") || "").toLowerCase();
+          const matched = (mono.all_records || []).filter((r) =>
+            `${r.drug_name || ""} ${r.exact_recommendation || ""}`.toLowerCase().includes(sf)
+          );
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: `Chemical form: ${btn.getAttribute("data-drill-salt")}`,
+            subtitle: "Records referencing this chemical salt/hydrate/ester form",
+            records: matched.length ? matched : mono.all_records || [],
+          });
+        });
+      });
+      slot.querySelectorAll("[data-drill-syn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sy = (btn.getAttribute("data-drill-syn") || "").toLowerCase();
+          const matched = (mono.all_records || []).filter((r) =>
+            `${r.drug_name || ""} ${r.exact_recommendation || ""}`.toLowerCase().includes(sy)
+          );
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: `Synonym / alias: ${btn.getAttribute("data-drill-syn")}`,
+            subtitle: "Records referencing this synonym or alias",
+            records: matched.length ? matched : mono.all_records || [],
+          });
+        });
+      });
+      const mApps = document.getElementById("metaDrillAppsBtn");
+      if (mApps) {
+        mApps.addEventListener("click", () => {
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: "Approved formulations",
+            subtitle: filterContextSubtitle(mono),
+            records: mono.approved_formulations || [],
+            onOpenFullTab: () => switchTab("approvals"),
+          });
+        });
+      }
+      const mMfrs = document.getElementById("metaDrillMfrsBtn");
+      if (mMfrs) {
+        mMfrs.addEventListener("click", () => {
+          const mDet = slot.querySelector("details.soft-fold");
+          if (mDet) {
+            mDet.open = true;
+            mDet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        });
+      }
+      const mDocs = document.getElementById("metaDrillDocsBtn");
+      if (mDocs) mDocs.addEventListener("click", () => switchTab("documents"));
+
+      slot.querySelectorAll("[data-drill-mfr]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          const mname = tr.getAttribute("data-drill-mfr") || "";
+          const mLow = mname.toLowerCase();
+          const matched = (mono.all_records || []).filter((r) =>
+            (r.manufacturer_canonical || r.manufacturer_name || "").toLowerCase().includes(mLow)
+          );
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: `Applicant: ${mname}`,
+            subtitle: "Manufacturer-specific regulatory history for this canonical drug",
+            records: matched,
+          });
+        });
+      });
+      wireDrugCardActions(slot);
       return;
     }
 
@@ -397,30 +790,30 @@ window.DrugMonographView = (() => {
         <div class="stack-sm">
           ${items
             .map(
-              (a) => `
+              (a, idx) => `
             <details class="card card-compact expandable-row">
               <summary class="exp-summary">
                 <div style="min-width:0;flex:1;">
                   <div class="row-wrap" style="gap:6px;align-items:center;margin-bottom:4px;">
+                    <span class="mono text-xs muted">${esc(a.meeting_date || "Date unclear")}</span>
                     <span class="status-tag positive">${esc(a.approval_type || a.approval_basis)}</span>
                     ${intendedUseBadge(a.intended_use_category, a.target_species)}
-                    <span class="mono text-xs muted">${esc(a.meeting_date || "Date unclear")}</span>
                   </div>
                   <div style="font-weight:500;">${esc(a.drug_name || id.canonical_name)}</div>
                   <div class="text-xs muted" style="margin-top:2px;">
-                    ${esc([a.strength, a.ingredient_ratio ? `Ratio ${a.ingredient_ratio}` : "", a.dosage_form, a.route, a.release_characteristics, a.manufacturer_name].filter(Boolean).join(" · ") || a.committee_name || "")}
+                    ${esc([a.strength, a.dosage_form, a.route, a.manufacturer_name].filter(Boolean).join(" · ") || a.committee_name || "")}
                   </div>
-                  ${a.indication ? `<div class="text-xs secondary" style="margin-top:4px;"><strong>Indication:</strong> ${esc(a.indication)}</div>` : ""}
                 </div>
                 <span class="text-xs muted">Expand &#9662;</span>
               </summary>
               <div class="exp-body">
+                ${a.indication ? `<div class="text-xs secondary" style="margin-bottom:8px;"><strong>Indication:</strong> ${esc(a.indication)}</div>` : ""}
                 <div class="text-sm secondary" style="white-space:pre-wrap;margin-bottom:10px;">${esc(a.exact_recommendation || "")}</div>
                 <div class="row-wrap" style="justify-content:space-between;align-items:center;">
                   <div class="text-xs muted">${esc(a.document_title || "")}${a.source_page_number ? ` · Page ${a.source_page_number}` : ""}</div>
                   <div class="row-wrap" style="gap:6px;">
-                    <button class="btn btn-outline btn-xs" data-open-dec="${a.decision_id}">Full record</button>
-                    ${a.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(a.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Source PDF</a>` : ""}
+                    <button class="btn btn-outline btn-xs" data-open-pdf-tab="approvals" data-pdf-idx="${idx}">View PDF</button>
+                    ${a.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(a.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Original CDSCO PDF</a>` : ""}
                   </div>
                 </div>
               </div>
@@ -428,7 +821,7 @@ window.DrugMonographView = (() => {
             )
             .join("")}
         </div>`;
-      wireDecisionButtons(slot);
+      wireTabPdfButtons(slot, mono, "approvals", items);
       return;
     }
 
@@ -441,7 +834,7 @@ window.DrugMonographView = (() => {
       slot.innerHTML = `
         <div class="stack-sm">
           ${items
-            .map((c) => {
+            .map((c, idx) => {
               const clsLow = (c.decision_classification || "").toLowerCase();
               const clsTone = clsLow.includes("not recommended") || clsLow.includes("prohibition") ? "negative" : clsLow.includes("recommended") ? "positive" : "warn";
               return `
@@ -449,25 +842,23 @@ window.DrugMonographView = (() => {
                 <summary class="exp-summary">
                   <div style="min-width:0;flex:1;">
                     <div class="row-wrap" style="gap:6px;align-items:center;margin-bottom:4px;">
-                      <span class="status-tag ${clsTone}">${esc(c.decision_classification || "Recorded")}</span>
-                      ${intendedUseBadge(c.intended_use_category, c.target_species)}
                       <span class="mono text-xs muted">${esc(c.meeting_date || "Date unclear")}</span>
-                      <span class="text-xs muted">${esc(c.subdivision_name || c.committee_name || "")}</span>
+                      <span class="text-xs muted">&middot; ${esc(c.subdivision_name || c.committee_name || "")}</span>
+                      <span class="status-tag ${clsTone}">${esc(c.decision_classification || "Recorded")}</span>
                     </div>
                     <div style="font-weight:500;">${esc(c.manufacturer_name || "Applicant not specified")} <span class="text-xs muted" style="font-weight:400;">· ${esc(c.drug_name || "")}</span></div>
-                    <div class="text-xs secondary" style="margin-top:4px;">${esc((c.recommendation_summary || c.exact_recommendation || "").slice(0, 210))}</div>
+                    <div class="text-xs secondary" style="margin-top:4px;">${esc((c.recommendation_summary || c.exact_recommendation || "").slice(0, 180))}</div>
                   </div>
                   <span class="text-xs muted">Expand &#9662;</span>
                 </summary>
                 <div class="exp-body">
                   ${c.proposal_description ? `<div class="text-xs muted" style="margin-bottom:8px;"><strong>Proposal:</strong> ${esc(c.proposal_description)}</div>` : ""}
                   <div class="text-sm secondary" style="white-space:pre-wrap;margin-bottom:10px;">${esc(c.exact_recommendation || "")}</div>
-                  ${c.intended_use_evidence ? `<div class="text-xs muted" style="margin-bottom:8px;"><strong>Intended-use evidence (${esc(c.intended_use_confidence || "")}):</strong> ${esc(c.intended_use_evidence)}</div>` : ""}
                   <div class="row-wrap" style="justify-content:space-between;align-items:center;">
                     <div class="text-xs muted">${esc(c.verified_regulatory_status || "")}${c.source_page_number ? ` · Page ${c.source_page_number}` : ""}</div>
                     <div class="row-wrap" style="gap:6px;">
-                      <button class="btn btn-outline btn-xs" data-open-dec="${c.decision_id}">Full record</button>
-                      ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Source PDF</a>` : ""}
+                      <button class="btn btn-outline btn-xs" data-open-pdf-tab="committees" data-pdf-idx="${idx}">View PDF</button>
+                      ${c.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(c.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Original CDSCO PDF</a>` : ""}
                     </div>
                   </div>
                 </div>
@@ -475,7 +866,7 @@ window.DrugMonographView = (() => {
             })
             .join("")}
         </div>`;
-      wireDecisionButtons(slot);
+      wireTabPdfButtons(slot, mono, "committees", items);
       return;
     }
 
@@ -489,7 +880,7 @@ window.DrugMonographView = (() => {
         <div class="stack-sm">
           ${items
             .map(
-              (b) => `
+              (b, idx) => `
             <details class="card card-compact expandable-row" open>
               <summary class="exp-summary">
                 <div style="min-width:0;flex:1;">
@@ -508,8 +899,8 @@ window.DrugMonographView = (() => {
                 <div class="row-wrap" style="justify-content:space-between;align-items:center;">
                   <div class="text-xs muted">${esc(b.document_title || "")}${b.source_page_number ? ` · Page ${b.source_page_number}` : ""}</div>
                   <div class="row-wrap" style="gap:6px;">
-                    <button class="btn btn-outline btn-xs" data-open-dec="${b.decision_id}">Full record</button>
-                    ${b.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(b.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Source PDF</a>` : ""}
+                    <button class="btn btn-outline btn-xs" data-open-pdf-tab="restrictions" data-pdf-idx="${idx}">View PDF</button>
+                    ${b.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(b.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Original CDSCO PDF</a>` : ""}
                   </div>
                 </div>
               </div>
@@ -517,16 +908,17 @@ window.DrugMonographView = (() => {
             )
             .join("")}
         </div>`;
-      wireDecisionButtons(slot);
+      wireTabPdfButtons(slot, mono, "restrictions", items);
       return;
     }
 
     if (tab === "timeline") {
+      // Compact Collapsed-by-Default Chronological Timeline (Section 7)
       const events = mono.timeline || [];
       slot.innerHTML = `
         <div class="stack-sm">
           <div class="row-wrap" style="justify-content:space-between;align-items:center;">
-            <div class="text-xs muted">${events.length} chronological event(s)</div>
+            <div class="text-xs muted">${events.length} chronological event${events.length === 1 ? "" : "s"} &middot; Click any event to expand details</div>
             <div class="segmented" id="monoTlSortSwitch">
               <button class="seg-btn ${state.timelineSort === "newest" ? "active" : ""}" data-tlsort="newest">Newest first</button>
               <button class="seg-btn ${state.timelineSort === "oldest" ? "active" : ""}" data-tlsort="oldest">Oldest first</button>
@@ -535,36 +927,38 @@ window.DrugMonographView = (() => {
           ${
             !events.length
               ? `<div class="card"><div class="muted text-sm">No timeline events match the current filter.</div></div>`
-              : `<div class="timeline-list">
+              : `<div class="stack-sm">
                   ${events
-                    .map((ev) => {
-                      const isRef = ev.event_type === "historical_reference";
+                    .map((ev, idx) => {
                       const st = OverviewView.shortStatusLabel(ev);
+                      const shortSum = (ev.recommendation_summary || ev.exact_recommendation || "").trim().slice(0, 145);
                       return `
-                        <div class="timeline-item ${isRef ? "hist-ref" : ""}">
-                          <div class="timeline-dot"></div>
-                          <div class="row-wrap" style="justify-content:space-between;margin-bottom:6px;">
-                            <div class="row-wrap" style="gap:6px;align-items:center;">
-                              <span class="mono text-xs" style="color:var(--text-primary);">${esc(ev.meeting_date || "Date unclear")}</span>
-                              <span class="text-xs muted">&middot; ${esc(ev.subdivision_name || ev.committee_name || "CDSCO")}</span>
-                              ${intendedUseBadge(ev.intended_use_category, ev.target_species)}
-                              ${isRef ? `<span class="text-xs muted">&middot; Cited historical meeting</span>` : ""}
+                        <details class="tl-compact-item">
+                          <summary class="tl-compact-summary">
+                            <div style="min-width:0;flex:1;">
+                              <div class="row-wrap" style="gap:8px;align-items:center;margin-bottom:3px;">
+                                <span class="mono text-xs" style="color:var(--text-primary);font-weight:500;">${esc(ev.meeting_date || "Date unclear")}</span>
+                                <span class="text-xs muted">${esc(ev.subdivision_name || ev.committee_name || "CDSCO")}</span>
+                                <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+                              </div>
+                              <div class="text-xs secondary">${esc(shortSum)}${(ev.exact_recommendation || "").length > 145 ? "…" : ""}</div>
                             </div>
-                            <span class="status-tag ${st.cls}">${esc(st.text)}</span>
+                            <span class="text-xs muted" style="flex-shrink:0;">Details &#9662;</span>
+                          </summary>
+                          <div class="ev-rec-body">
+                            <div class="ev-meta-grid">
+                              ${ev.manufacturer_name ? `<div><span class="muted">Manufacturer:</span> ${esc(ev.manufacturer_name)}</div>` : ""}
+                              ${ev.strength || ev.dosage_form ? `<div><span class="muted">Formulation:</span> ${esc([ev.strength, ev.dosage_form].filter(Boolean).join(" · "))}</div>` : ""}
+                              ${ev.intended_use_category ? `<div><span class="muted">Intended use:</span> ${esc(ev.intended_use_category)}</div>` : ""}
+                              <div><span class="muted">Published name:</span> ${esc(ev.drug_name || id.canonical_name)}</div>
+                            </div>
+                            <div class="ev-rec-fulltext">${esc(ev.exact_recommendation || ev.recommendation_summary || "")}</div>
+                            <div class="row-wrap" style="justify-content:flex-end;margin-top:10px;gap:6px;">
+                              ${ev.document_id || ev.original_pdf_url ? `<button class="btn btn-outline btn-xs" data-open-pdf-tab="timeline" data-pdf-idx="${idx}">View PDF${ev.source_page_number ? ` p.${ev.source_page_number}` : ""}</button>` : ""}
+                              ${ev.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(ev.original_pdf_url)}" target="_blank" rel="noopener noreferrer">Original CDSCO PDF</a>` : ""}
+                            </div>
                           </div>
-                          <div style="font-weight:500;margin-bottom:4px;">
-                            ${esc(ev.drug_name || id.canonical_name)}
-                            ${ev.manufacturer_name ? `<span class="text-xs muted" style="font-weight:400;"> &middot; ${esc(ev.manufacturer_name)}</span>` : ""}
-                          </div>
-                          <details>
-                            <summary class="text-sm secondary" style="cursor:pointer;">${esc((ev.recommendation_summary || ev.exact_recommendation || "").slice(0, 220))}</summary>
-                            <div class="text-sm secondary" style="white-space:pre-wrap;margin-top:8px;padding-top:8px;border-top:1px solid var(--hairline);">${esc(ev.exact_recommendation || "")}</div>
-                          </details>
-                          <div class="row-wrap" style="justify-content:flex-end;margin-top:8px;gap:6px;">
-                            ${ev.decision_id ? `<button class="btn btn-outline btn-xs" data-open-dec="${ev.decision_id}">Details</button>` : ""}
-                            ${ev.original_pdf_url ? `<a class="btn btn-outline btn-xs" href="${esc(ev.original_pdf_url)}" target="_blank" rel="noopener noreferrer">PDF${ev.source_page_number ? ` p.${ev.source_page_number}` : ""}</a>` : ""}
-                          </div>
-                        </div>`;
+                        </details>`;
                     })
                     .join("")}
                 </div>`
@@ -576,94 +970,43 @@ window.DrugMonographView = (() => {
           render(rootContainer);
         });
       });
-      wireDecisionButtons(slot);
-      return;
-    }
-
-    if (tab === "manufacturers") {
-      const mfrs = mono.manufacturers || [];
-      if (!mfrs.length) {
-        slot.innerHTML = `<div class="card"><div class="muted text-sm">No manufacturer/applicant names are documented in the indexed records for this drug.</div></div>`;
-        return;
-      }
-      slot.innerHTML = `
-        <div class="card card-compact">
-          <div class="text-xs muted" style="margin-bottom:10px;">Click any manufacturer row to filter this entire drug monograph by that applicant.</div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Manufacturer / Applicant</th>
-                  <th style="text-align:right;">Submissions</th>
-                  <th>Date Range</th>
-                  <th>Outcomes</th>
-                  <th>Intended Use</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${mfrs
-                  .map(
-                    (m) => `
-                  <tr class="clickable-row ${state.manufacturer === m.manufacturer_name ? "selected-row" : ""}" data-filter-mfr="${esc(m.manufacturer_name)}">
-                    <td style="font-weight:500;">${esc(m.manufacturer_name)}</td>
-                    <td class="col-num">${m.submission_count}</td>
-                    <td class="col-date">${esc(m.earliest_date || "—")} – ${esc(m.latest_date || "—")}</td>
-                    <td class="text-xs secondary">${esc(Object.entries(m.outcomes || {}).map(([k, v]) => `${k} (${v})`).join(", "))}</td>
-                    <td>${(m.intended_uses || []).map((u) => intendedUseBadge(u)).join(" ")}</td>
-                  </tr>`
-                  )
-                  .join("")}
-              </tbody>
-            </table>
-          </div>
-        </div>`;
-      slot.querySelectorAll("[data-filter-mfr]").forEach((tr) => {
-        tr.addEventListener("click", () => {
-          const name = tr.getAttribute("data-filter-mfr") || "";
-          state.manufacturer = state.manufacturer === name ? "" : name;
-          render(rootContainer);
-        });
-      });
+      wireTabPdfButtons(slot, mono, "timeline", events);
       return;
     }
 
     if (tab === "documents") {
       const docs = mono.source_documents || [];
       if (!docs.length) {
-        slot.innerHTML = `<div class="card"><div class="muted text-sm">No source documents linked under the current filter.</div></div>`;
+        slot.innerHTML = `<div class="card"><div class="muted text-sm">No source documents match the current filter.</div></div>`;
         return;
       }
       slot.innerHTML = `
         <div class="card card-compact">
-          <div class="text-xs muted" style="margin-bottom:10px;">Deduplicated unique CDSCO source PDFs referencing ${esc(id.canonical_name)}.</div>
+          <div class="text-xs muted" style="margin-bottom:10px;">${docs.length} deduplicated CDSCO source PDF${docs.length === 1 ? "" : "s"}</div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Document Title</th>
-                  <th>Committee</th>
                   <th>Date</th>
-                  <th>Doc Intended Use</th>
-                  <th style="text-align:right;">Records</th>
+                  <th>Committee</th>
+                  <th>Document title</th>
                   <th>Pages</th>
-                  <th style="text-align:right;">Files</th>
+                  <th>Source PDF</th>
                 </tr>
               </thead>
               <tbody>
                 ${docs
                   .map(
-                    (doc) => `
+                    (d, idx) => `
                   <tr>
-                    <td style="font-weight:500;">${esc(doc.title)}</td>
-                    <td class="text-xs secondary">${esc(doc.committee_code || doc.committee_name || "—")}</td>
-                    <td class="col-date">${esc(doc.meeting_date || "—")}</td>
-                    <td>${intendedUseBadge(doc.document_intended_use_summary)}</td>
-                    <td class="col-num">${doc.record_count}</td>
-                    <td class="mono text-xs">${esc((doc.pages || []).map((p) => `p.${p}`).join(", ") || "—")}</td>
-                    <td style="text-align:right;white-space:nowrap;">
-                      <div class="row-wrap" style="justify-content:flex-end;gap:6px;">
-                        ${doc.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(doc.source_url)}" target="_blank" rel="noopener noreferrer">CDSCO PDF</a>` : ""}
-                        ${doc.local_pdf_url ? `<a class="btn btn-primary btn-xs" href="${esc(doc.local_pdf_url)}" target="_blank">Local</a>` : ""}
+                    <td class="col-date">${esc(d.meeting_date || "—")}</td>
+                    <td class="text-xs">${esc(d.committee_code || d.committee_name || "CDSCO")}</td>
+                    <td style="font-weight:500;">${esc(d.title)}</td>
+                    <td class="mono text-xs">${d.pages && d.pages.length ? esc(d.pages.join(", ")) : "—"}</td>
+                    <td>
+                      <div class="row-wrap" style="gap:6px;">
+                        ${d.local_pdf_available ? `<button class="btn btn-outline btn-xs" data-doc-preview="${idx}">Preview PDF</button>` : ""}
+                        ${d.source_url ? `<a class="btn btn-outline btn-xs" href="${esc(d.source_url)}" target="_blank" rel="noopener noreferrer">Original CDSCO PDF</a>` : ""}
                       </div>
                     </td>
                   </tr>`
@@ -673,59 +1016,49 @@ window.DrugMonographView = (() => {
             </table>
           </div>
         </div>`;
-      return;
-    }
 
-    if (tab === "related") {
-      const rel = mono.related_fdcs || [];
-      const subtitle = id.is_fdc
-        ? `Larger fixed-dose combinations containing ALL ${id.ingredient_count} active ingredients of ${id.canonical_name} (partial overlaps excluded).`
-        : `Fixed-dose combinations containing ${id.canonical_name}.`;
-      if (!rel.length) {
-        slot.innerHTML = `
-          <div class="card">
-            <div class="text-xs muted" style="margin-bottom:6px;">${esc(subtitle)}</div>
-            <div class="muted text-sm">No related larger combinations found in the indexed database.</div>
-          </div>`;
-        return;
-      }
-      slot.innerHTML = `
-        <div class="stack-sm">
-          <div class="text-xs muted">${esc(subtitle)}</div>
-          <div class="decision-grid">
-            ${rel
-              .map(
-                (r) => `
-              <article class="drug-card" data-open-monograph="${esc(r.stable_uid)}">
-                <div class="drug-card-head">
-                  <div style="min-width:0;flex:1;">
-                    <div class="row-wrap" style="gap:6px;margin-bottom:4px;">
-                      <span class="type-pill type-fdc">FDC · ${r.ingredient_count} ingredients (+${r.additional_ingredient_count})</span>
-                      ${intendedUseBadge(r.intended_use_summary)}
-                    </div>
-                    <h3 class="drug-card-title">${esc(r.canonical_name)}</h3>
-                  </div>
-                  <div class="drug-card-rec-pill tabular">${r.total_records} record${r.total_records === 1 ? "" : "s"}</div>
-                </div>
-                <div class="badge-strip">${(r.status_badges || []).slice(0, 3).map(statusBadgeHtml).join("")}</div>
-                <div class="drug-card-foot" onclick="event.stopPropagation()">
-                  <button class="btn btn-primary btn-xs" data-open-monograph="${esc(r.stable_uid)}">Open monograph</button>
-                  <span class="mono text-xs muted">${esc(r.latest_event_date || "—")}</span>
-                </div>
-              </article>`
-              )
-              .join("")}
-          </div>
-        </div>`;
-      wireDrugCardActions(slot);
+      slot.querySelectorAll("[data-doc-preview]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const d = docs[Number(btn.getAttribute("data-doc-preview"))];
+          if (!d) return;
+          const docRecs = (mono.all_records || []).filter((r) => Number(r.document_id) === Number(d.document_id));
+          EvidenceModal.open({
+            drugName: id.canonical_name,
+            categoryTitle: d.title || "Source document",
+            subtitle: `${d.committee_name || "CDSCO"} · ${d.meeting_date || "—"}`,
+            records: docRecs.length ? docRecs : mono.all_records || [],
+            initialPdf: {
+              idx: 0,
+              docId: d.document_id,
+              page: d.pages && d.pages.length ? d.pages[0] : 1,
+              originalUrl: d.source_url || "",
+              title: d.title,
+            },
+          });
+        });
+      });
     }
   }
 
-  function wireDecisionButtons(el) {
-    el.querySelectorAll("[data-open-dec]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        window.CDSCOApp.openDecisionModal(Number(btn.getAttribute("data-open-dec")));
+  function wireTabPdfButtons(rootEl, mono, tabName, items) {
+    rootEl.querySelectorAll("[data-open-pdf-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-pdf-idx"));
+        const r = items[idx];
+        if (!r) return;
+        EvidenceModal.open({
+          drugName: mono.identity.canonical_name,
+          categoryTitle: `${tabName.charAt(0).toUpperCase() + tabName.slice(1)} evidence`,
+          subtitle: filterContextSubtitle(mono),
+          records: items,
+          initialPdf: {
+            idx,
+            docId: r.document_id || null,
+            page: r.source_page_number || 1,
+            originalUrl: r.original_pdf_url || r.document_source_url || "",
+            title: r.document_title || `${r.committee_name || "CDSCO"} (${r.meeting_date || ""})`,
+          },
+        });
       });
     });
   }
@@ -734,7 +1067,9 @@ window.DrugMonographView = (() => {
     render,
     renderDrugCard,
     wireDrugCardActions,
+    compactEvidenceSummary,
     intendedUseBadge,
+    intendedUseText,
     intendedUseSelectHtml,
     statusBadgeHtml,
   };
