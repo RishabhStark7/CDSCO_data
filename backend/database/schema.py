@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-SCHEMA_VERSION = "2.0.0"
+SCHEMA_VERSION = "3.0.0"
 
 SCHEMA_SQL = r"""
 PRAGMA foreign_keys = ON;
@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS manufacturers (
     normalized_key TEXT NOT NULL UNIQUE,
     location TEXT,
     country TEXT,
+    entity_status TEXT NOT NULL DEFAULT 'valid', -- valid | invalid_non_manufacturer
+    entity_audit_reason TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -221,6 +223,13 @@ CREATE TABLE IF NOT EXISTS drug_status_assessments (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS drug_id_redirects (
+    old_stable_uid TEXT PRIMARY KEY,
+    target_drug_id INTEGER NOT NULL REFERENCES drugs(id) ON DELETE CASCADE,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_drugs_fdc_sig ON drugs(fdc_signature);
 CREATE INDEX IF NOT EXISTS idx_drugs_is_fdc ON drugs(is_fdc);
 
@@ -282,6 +291,8 @@ CREATE TABLE IF NOT EXISTS decisions (
     intended_use_verification_status TEXT NOT NULL DEFAULT 'Unverified',
     mapping_status TEXT NOT NULL DEFAULT 'mapped',
     mapping_notes TEXT,
+    recovery_classification TEXT,
+    parent_decision_id INTEGER REFERENCES decisions(id) ON DELETE SET NULL,
 
     -- Proposal & Recommendation fields
     proposal_type TEXT,

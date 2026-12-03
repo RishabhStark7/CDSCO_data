@@ -523,14 +523,16 @@ class DatabaseManager:
             conn.close()
 
     def initialize(self) -> None:
-        """Create schema tables, indexes, FTS5 tables, run idempotent v2 schema extension, and seed core reference data."""
+        """Create schema tables, indexes, FTS5 tables, run idempotent v2/v3 schema extension, and seed core reference data."""
         from backend.database.migrations import ensure_v2_schema
+        from backend.drug_intelligence.dictionary import seed_v3_ingredient_dictionary
 
         with self.transaction() as conn:
             conn.executescript(SCHEMA_SQL)
             ensure_v2_schema(conn)
             self._seed_committees(conn)
             self._seed_ingredients(conn)
+            seed_v3_ingredient_dictionary(conn)
             self._seed_version_and_prefs(conn)
 
     def _seed_committees(self, conn: sqlite3.Connection) -> None:

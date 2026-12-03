@@ -9,6 +9,7 @@ from backend.chatbot.ollama_client import OllamaClient
 from backend.config import DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL
 from backend.database.db import DatabaseManager
 from backend.drug_intelligence.monograph_service import get_drug_monograph
+from backend.search.unified_search import UnifiedSearchService
 from backend.search.approval_intelligence import (
     evaluate_decision_approval_signal,
     list_all_approval_evidence,
@@ -568,8 +569,46 @@ class RegulatoryChatbot:
                 "ollama_status": self.get_status(),
             }
 
-        # Step 1: Deterministic retrieval via RegulatorySearchEngine (NEVER bypasses strict FDC!)
+        # Step 1: Deterministic retrieval via UnifiedSearchService + RegulatorySearchEngine
+        # Handles spelling typos ("Is Zolpidm approved in India?"), prefix matches, chemical forms,
+        # and formulations while preserving exact assess_regulatory_status() semantics and strict FDC rules!
         effective_query = subject
+        fuzzy_correction: dict[str, Any] | None = None
+        incomplete_indexing_notice: str | None = None
+        unified_svc = UnifiedSearchService(self.db)
+        if effective_query and interp["intent"] not in ("banned_list", "restrictions_list", "approved_list"):
+            uni_res = unified_svc.search_unified(
+                query=effective_query,
+                mode="auto",
+                committee=interp["committee"],
+                classification=interp["classification_filter"],
+                intended_use=eff_iu,
+                limit=20,
+            )
+            incomplete_indexing_notice = uni_res.get("incomplete_indexing_notice")
+            if uni_res.get("fuzzy_correction") and uni_res["fuzzy_correction"].get("applied"):
+                fuzzy_correction = uni_res["fuzzy_correction"]
+                # Route fuzzy/prefix/spelling-corrected single canonical drug queries cleanly via _ask_for_drug
+                if uni_res.get("exact_drug_count") == 1 and not uni_res.get("unresolved_ingredients"):
+                    matched_uid = uni_res["exact_drugs"][0]["stable_uid"]
+                    drug_ans = self._ask_for_drug(
+                        question=question,
+                        drug_id=matched_uid,
+                        intended_use=eff_iu,
+                        use_llm=use_llm,
+                    )
+                    drug_ans["fuzzy_correction"] = fuzzy_correction
+                    drug_ans["answer"] = (
+                        f"*Showing results for **{fuzzy_correction['corrected_query']}** "
+                        f"(interpreted from \"{fuzzy_correction['original_query']}\").*\n\n"
+                        + drug_ans["answer"]
+                    )
+                    if incomplete_indexing_notice:
+                        drug_ans["incomplete_indexing_notice"] = incomplete_indexing_notice
+                        drug_ans["answer"] += f"\n\n*Note: {incomplete_indexing_notice}*"
+                    return drug_ans
+                effective_query = fuzzy_correction["corrected_query"]
+
         search_res = self.search_engine.search(
             query=effective_query,
             mode="auto",

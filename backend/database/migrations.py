@@ -69,6 +69,13 @@ _DECISIONS_V2_COLUMNS: list[tuple[str, str]] = [
     ("intended_use_verification_status", "TEXT NOT NULL DEFAULT 'Unverified'"),
     ("mapping_status", "TEXT NOT NULL DEFAULT 'mapped'"),
     ("mapping_notes", "TEXT"),
+    ("recovery_classification", "TEXT"),
+    ("parent_decision_id", "INTEGER REFERENCES decisions(id)"),
+]
+
+_MANUFACTURERS_V3_COLUMNS: list[tuple[str, str]] = [
+    ("entity_status", "TEXT NOT NULL DEFAULT 'valid'"),
+    ("entity_audit_reason", "TEXT"),
 ]
 
 _DOCUMENTS_V2_COLUMNS: list[tuple[str, str]] = [
@@ -81,13 +88,14 @@ def _existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 
 def ensure_v2_schema(conn: sqlite3.Connection) -> dict[str, list[str]]:
-    """Idempotently add v2 drug-centric & intended-use columns, tables, and indexes."""
-    added: dict[str, list[str]] = {"drugs": [], "decisions": [], "documents": []}
+    """Idempotently add v2/v3 drug-centric, intended-use, entity-audit, and redirect columns & tables."""
+    added: dict[str, list[str]] = {"drugs": [], "decisions": [], "documents": [], "manufacturers": []}
 
     for table, specs in (
         ("drugs", _DRUGS_V2_COLUMNS),
         ("decisions", _DECISIONS_V2_COLUMNS),
         ("documents", _DOCUMENTS_V2_COLUMNS),
+        ("manufacturers", _MANUFACTURERS_V3_COLUMNS),
     ):
         existing = _existing_columns(conn, table)
         for col_name, col_def in specs:
@@ -126,13 +134,22 @@ def ensure_v2_schema(conn: sqlite3.Connection) -> dict[str, list[str]]:
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        CREATE TABLE IF NOT EXISTS drug_id_redirects (
+            old_stable_uid TEXT PRIMARY KEY,
+            target_drug_id INTEGER NOT NULL REFERENCES drugs(id) ON DELETE CASCADE,
+            reason TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
         CREATE UNIQUE INDEX IF NOT EXISTS idx_drugs_stable_uid ON drugs(stable_uid);
         CREATE INDEX IF NOT EXISTS idx_drugs_comp_sig ON drugs(composition_signature);
         CREATE INDEX IF NOT EXISTS idx_drugs_total_records ON drugs(total_records DESC);
         CREATE INDEX IF NOT EXISTS idx_drug_aliases_norm ON drug_aliases(normalized_alias);
         CREATE INDEX IF NOT EXISTS idx_decisions_canonical_drug ON decisions(canonical_drug_id);
         CREATE INDEX IF NOT EXISTS idx_decisions_intended_use ON decisions(intended_use_category);
+        CREATE INDEX IF NOT EXISTS idx_decisions_parent ON decisions(parent_decision_id);
         CREATE INDEX IF NOT EXISTS idx_documents_intended_use ON documents(intended_use_summary);
+        CREATE INDEX IF NOT EXISTS idx_manufacturers_status ON manufacturers(entity_status);
         """
     )
     return added
@@ -711,4 +728,132 @@ def backfill_drug_centric_layer(
             "total_linked_to_canonical_drugs": mapped_count + ambiguous_count,
         },
         "intended_use_counts": iu_counts,
+    }
+
+
+def run_v3_upgrade_migration(
+    db: Any,
+    create_backup: bool = True,
+    rebuild_fts: bool = True,
+    max_pdf_reconstructions: int = 80,
+) -> dict[str, Any]:
+    """Execute full non-destructive V3 upgrade:
+    1. Backup SQLite DB consistently before mutating
+    2. Ensure v3 schema (drug_id_redirects, manufacturers.entity_status, decisions.recovery_classification/parent_decision_id)
+    3. Seed versioned V3 Validated Pharmaceutical Ingredient Dictionary
+    4. Snapshot old decision -> stable_uid map so consolidated Drug IDs get permanent redirects
+    5. Audit & clean manufacturers (flag non-manufacturers, clear corrupted manufacturer_id)
+    6. Recover historical extraction gaps (column shifts, text recovery, structural continuations, PDF table recovery)
+    7. Re-run V3 canonical drug normalization & multi-dimensional status aggregation
+    8. Populate drug_id_redirects for any changed canonical Drug IDs
+    9. Rebuild FTS5 indexes and verify 100% reconciliation
+    """
+    from backend.drug_intelligence.dictionary import seed_v3_ingredient_dictionary
+    from backend.drug_intelligence.entity_cleanup import (
+        audit_and_clean_manufacturers,
+        recover_historical_extraction_gaps,
+    )
+
+    backup_path: Path | None = None
+    if create_backup and Path(db.db_path).exists():
+        backup_path = backup_database(db.db_path, tag="pre_v3")
+
+    with db.transaction() as conn:
+        ensure_v2_schema(conn)
+        pre_snapshot = {
+            "documents": int(conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]),
+            "decisions": int(conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]),
+            "unique_canonical_drugs": int(
+                conn.execute("SELECT COUNT(*) FROM drugs WHERE stable_uid IS NOT NULL AND total_records > 0").fetchone()[0]
+            ),
+            "manufacturers_total": int(conn.execute("SELECT COUNT(*) FROM manufacturers").fetchone()[0]),
+        }
+
+        # Capture previous decision -> canonical stable_uid mapping before V3 consolidation
+        old_uid_by_decision: dict[int, str] = {
+            int(r["id"]): r["stable_uid"]
+            for r in conn.execute(
+                """
+                SELECT d.id, dr.stable_uid
+                FROM decisions d
+                JOIN drugs dr ON dr.id = d.canonical_drug_id
+                WHERE dr.stable_uid IS NOT NULL
+                """
+            ).fetchall()
+        }
+
+        # Drop FTS5 update triggers temporarily during bulk cleanup
+        saved_triggers: list[tuple[str, str]] = [
+            (r["name"], r["sql"])
+            for r in conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name IN ('decisions_au', 'documents_au') AND sql IS NOT NULL"
+            ).fetchall()
+        ]
+        for trig_name, _ in saved_triggers:
+            conn.execute(f"DROP TRIGGER IF EXISTS {trig_name}")
+
+        dict_report = seed_v3_ingredient_dictionary(conn)
+        mfr_report = audit_and_clean_manufacturers(conn)
+        recovery_report = recover_historical_extraction_gaps(
+            conn, max_pdf_reconstructions=max_pdf_reconstructions
+        )
+
+        # Restore triggers before backfill (backfill manages them cleanly too)
+        for _, trig_sql in saved_triggers:
+            conn.execute(trig_sql)
+
+    # Run full V3 canonical drug normalization + intended-use + status aggregation backfill
+    backfill_report = backfill_drug_centric_layer(db, create_backup=False, rebuild_fts=rebuild_fts)
+
+    # Populate drug_id_redirects for any old stable_uid that consolidated into a new canonical drug
+    redirects_created = 0
+    with db.transaction() as conn:
+        new_drug_by_decision: dict[int, tuple[int, str]] = {
+            int(r["id"]): (int(r["canonical_drug_id"]), r["stable_uid"])
+            for r in conn.execute(
+                """
+                SELECT d.id, d.canonical_drug_id, dr.stable_uid
+                FROM decisions d
+                JOIN drugs dr ON dr.id = d.canonical_drug_id
+                WHERE dr.stable_uid IS NOT NULL
+                """
+            ).fetchall()
+        }
+        seen_old: set[str] = set()
+        for dec_id, old_uid in old_uid_by_decision.items():
+            if old_uid in seen_old:
+                continue
+            new_pair = new_drug_by_decision.get(dec_id)
+            if new_pair and new_pair[1] != old_uid:
+                seen_old.add(old_uid)
+                cur = conn.execute(
+                    """
+                    INSERT OR REPLACE INTO drug_id_redirects (old_stable_uid, target_drug_id, reason)
+                    VALUES (?, ?, ?)
+                    """,
+                    (old_uid, new_pair[0], f"V3 canonical consolidation -> {new_pair[1]}"),
+                )
+                redirects_created += cur.rowcount
+
+        valid_mfrs = int(
+            conn.execute("SELECT COUNT(*) FROM manufacturers WHERE COALESCE(entity_status,'valid') = 'valid'").fetchone()[0]
+        )
+        invalid_mfrs = int(
+            conn.execute("SELECT COUNT(*) FROM manufacturers WHERE entity_status = 'invalid_non_manufacturer'").fetchone()[0]
+        )
+
+    return {
+        "status": "ok",
+        "schema_version": SCHEMA_VERSION,
+        "backup_path": str(backup_path) if backup_path else None,
+        "pre_snapshot": pre_snapshot,
+        "dictionary_report": dict_report,
+        "manufacturer_audit": {
+            **mfr_report,
+            "valid_manufacturers_post": valid_mfrs,
+            "invalid_non_manufacturers_flagged": invalid_mfrs,
+        },
+        "historical_recovery": recovery_report,
+        "backfill_report": backfill_report,
+        "drug_id_redirects_created": redirects_created,
     }

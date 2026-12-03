@@ -1,11 +1,17 @@
-"""Canonical Drug Entity Resolution Engine.
+"""Canonical Drug Entity Resolution & Structured Pharmaceutical Entity Parser (V3).
 
-Consolidates regulatory records referring to the same canonical active ingredient or
-fixed-dose combination (FDC) into a single canonical drug entity while preserving:
-- All original decision wording, salt forms, strengths, ratios, dosage forms, and routes
-- Strict chemical separation (never merging distinct active ingredients without validated
-  pharmacopoeial/INN equivalence, and never merging A+B with A+B+C)
-- Order-independent FDC identity (Ceftriaxone + Sulbactam == Sulbactam + Ceftriaxone)
+Hierarchy implemented:
+    Canonical parent molecule or composition (CDSCO-DRUG-...)
+        -> Chemical salt / hydrate / ester form (preserved verbatim)
+        -> Formulation / Strength / Concentration / Ratio / Dosage form / Route / Release
+        -> Individual regulatory decision record (original wording never overwritten)
+
+Rules:
+- Never merge chemically distinct active ingredients without validated dictionary equivalence.
+- Never merge A+B with A+B+C.
+- Order-independent FDC identity (Ceftriaxone + Sulbactam == Sulbactam + Ceftriaxone).
+- Never include dosage forms, routes, strengths, concentrations (w/v, w v), or regulatory
+  descriptors inside canonical active ingredient names unless genuinely part of chemical identity.
 """
 
 from __future__ import annotations
@@ -18,13 +24,13 @@ from typing import Any
 
 from backend.search.normalizer import norm_text
 
-# Conservative list of pharmaceutical counter-ion / hydrate suffixes that can safely be
-# stripped to derive a base active moiety ONLY when the remaining stem is a valid organic
-# drug name (NOT an inorganic metal/element base like Bismuth, Calcium, Magnesium, etc.).
+# Guard inorganic / element bases so salt stripping never corrupts Sodium Chloride,
+# Bismuth Subnitrate, Ferric Carboxymaltose, Iron Polymaltose, Calcium Carbonate, etc.
 _INORGANIC_BASE_GUARD = {
     "aluminium",
     "aluminum",
     "ammonium",
+    "arsenic",
     "barium",
     "bismuth",
     "boric",
@@ -48,16 +54,53 @@ _INORGANIC_BASE_GUARD = {
     "zinc",
 }
 
-# Longer multi-word salt/hydrate/ester suffixes first so longest match strips cleanly.
+# Pharmaceutical salt / hydrate / ester suffixes (longest-first).
+# Includes validated CDSCO spelling variants (tartarate, ditartarate, sulphate, mesilate, besilate).
+_HYDRATE_SUFFIXES = [
+    "sesquihydrate",
+    "pentahydrate",
+    "trihydrate",
+    "dihydrate",
+    "monohydrate",
+    "hemihydrate",
+    "anhydrous",
+    "hydrate",
+]
+
+_ESTER_SUFFIXES = [
+    "ethylsuccinate",
+    "dipropionate",
+    "propionate",
+    "undecanoate",
+    "decanoate",
+    "enanthate",
+    "cypionate",
+    "palmitate",
+    "stearate",
+    "valerate",
+    "butyrate",
+    "furoate",
+    "acetate",
+    "benzoate",
+    "axetil",
+    "proxetil",
+    "pivoxil",
+    "medoxomil",
+    "mofetil",
+    "estolate",
+    "acetonide",
+]
+
 _STRIPPABLE_SALT_SUFFIXES = sorted(
     [
+        "propanediol monohydrate",
+        "phosphate monohydrate",
         "sodium dihydrate",
         "sodium monohydrate",
         "sodium trihydrate",
         "sodium sesquihydrate",
         "sodium anhydrous",
         "sodium sterile",
-        "potassium clavulanate",  # guarded below: clavulanate is an active!
         "hydrochloride monohydrate",
         "hydrochloride dihydrate",
         "dihydrochloride monohydrate",
@@ -67,10 +110,14 @@ _STRIPPABLE_SALT_SUFFIXES = sorted(
         "magnesium trihydrate",
         "magnesium dihydrate",
         "dihydrate ditartrate",
+        "ditartarate dihydrate",
+        "ditartrate dihydrate",
+        "1, 4-butane disulfonate",
+        "1,4-butane disulfonate",
+        "butanedisulfonate",
         "sodium phosphate",
         "sodium succinate",
         "sodium citrate",
-        "disodium edetate",
         "potassium citrate",
         "meglumine",
         "tromethamine",
@@ -81,6 +128,14 @@ _STRIPPABLE_SALT_SUFFIXES = sorted(
         "trihydrochloride",
         "hydrobromide",
         "dihydrobromide",
+        "hemitartrate",
+        "hemitartarate",
+        "bitartrate",
+        "bitartarate",
+        "ditartrate",
+        "ditartarate",
+        "tartrate",
+        "tartarate",
         "besylate",
         "besilate",
         "mesylate",
@@ -88,45 +143,22 @@ _STRIPPABLE_SALT_SUFFIXES = sorted(
         "tosylate",
         "tosilate",
         "esylate",
+        "esylate",
         "maleate",
         "fumarate",
         "hemifumarate",
         "difumarate",
-        "tartrate",
-        "bitartrate",
-        "ditartrate",
         "succinate",
         "citrate",
         "oxalate",
         "malate",
         "lactate",
         "gluconate",
-        "acetate",
-        "benzoate",
         "salicylate",
-        "stearate",
-        "palmitate",
-        "propionate",
-        "dipropionate",
-        "furoate",
-        "valerate",
-        "butyrate",
-        "decanoate",
-        "enanthate",
-        "cypionate",
-        "undecanoate",
         "pamoate",
         "embonate",
         "xinafoate",
         "hyclate",
-        "estolate",
-        "ethylsuccinate",
-        "axetil",
-        "proxetil",
-        "pivoxil",
-        "medoxomil",
-        "mofetil",
-        "kamlofin",
         "phosphate",
         "diphosphate",
         "sulfate",
@@ -148,28 +180,22 @@ _STRIPPABLE_SALT_SUFFIXES = sorted(
         "dipotassium",
         "calcium",
         "magnesium",
-        "trihydrate",
-        "dihydrate",
-        "monohydrate",
-        "hemihydrate",
-        "sesquihydrate",
-        "pentahydrate",
-        "hydrate",
-        "anhydrous",
         "hcl",
         "hbr",
-        "na",
+        *_HYDRATE_SUFFIXES,
+        *_ESTER_SUFFIXES,
     ],
     key=len,
     reverse=True,
 )
-# Never strip "potassium clavulanate" wholesale; clavulanate -> clavulanic acid is handled via aliases
-_STRIPPABLE_SALT_SUFFIXES = [s for s in _STRIPPABLE_SALT_SUFFIXES if "clavulanate" not in s]
+# Preserve exact deduped order
+_STRIPPABLE_SALT_SUFFIXES = list(dict.fromkeys(_STRIPPABLE_SALT_SUFFIXES))
 
-# Validated high-confidence pharmacopoeial / INN equivalences supplementing SEED_INGREDIENTS
+# Validated high-confidence INN / pharmacopoeial synonyms & CDSCO spelling normalizations
 _BUILTIN_SYNONYMS: dict[str, str] = {
     "acetaminophen": "Paracetamol",
     "paracetamol": "Paracetamol",
+    "paracetemol": "Paracetamol",
     "lignocaine": "Lidocaine",
     "lidocaine": "Lidocaine",
     "epinephrine": "Adrenaline",
@@ -195,9 +221,23 @@ _BUILTIN_SYNONYMS: dict[str, str] = {
     "ceftriaxone": "Ceftriaxone",
     "sulbactam": "Sulbactam",
     "tazobactam": "Tazobactam",
+    "tazobactum": "Tazobactam",
     "cefepime": "Cefepime",
     "cefipime": "Cefepime",
-    "tazobactum": "Tazobactam",
+    "zolpidem": "Zolpidem",
+    "zolpidemum": "Zolpidem",
+    "tofacitnib": "Tofacitinib",
+    "tofacitinib": "Tofacitinib",
+    "dydrogestrone": "Dydrogesterone",
+    "dyhydogestrone": "Dydrogesterone",
+    "dydrogesterone": "Dydrogesterone",
+    "methotraxate": "Methotrexate",
+    "methotrexate": "Methotrexate",
+    "vitamin d3": "Cholecalciferol",
+    "colecalciferol": "Cholecalciferol",
+    "cholecalciferol": "Cholecalciferol",
+    "ursodiol": "Ursodeoxycholic Acid",
+    "ursodeoxycholic acid": "Ursodeoxycholic Acid",
     "diclofenac": "Diclofenac",
     "nimesulide": "Nimesulide",
     "colistin": "Colistin",
@@ -205,12 +245,14 @@ _BUILTIN_SYNONYMS: dict[str, str] = {
     "gamma benzene hexachloride": "Lindane",
     "gamma-hch": "Lindane",
     "lindane": "Lindane",
-    "eslicarbazepine": "Eslicarbazepine",
     "bismuth sub nitrate": "Bismuth Subnitrate",
     "bismuth subnitrate": "Bismuth Subnitrate",
+    "tadalafil": "Tadalafil",
+    "sildenafil": "Sildenafil",
+    "toceranib": "Toceranib",
 }
 
-# Patterns marking purely administrative / policy DTAB / DCC agenda titles (NOT drug products)
+# Purely administrative / policy / meeting-title records (NOT drug products)
 _NON_DRUG_POLICY_PATTERNS = [
     re.compile(r"^\s*\(?\s*additional\s+agenda", re.I),
     re.compile(r"^\s*consideration\s+of\s+(?:the\s+)?(?:proposal|report|matter|request|representation|draft|issue|agenda|minutes|recommendation|amendment)", re.I),
@@ -221,8 +263,23 @@ _NON_DRUG_POLICY_PATTERNS = [
     re.compile(r"^\s*status\s+of\s+action\s+taken", re.I),
     re.compile(r"^\s*(?:agenda\s+item|item\s+no\.?)\s*\d*$", re.I),
     re.compile(r"^\s*\d+(?:st|nd|rd|th)\s+(?:dcc|dtab|sec|ndac|ind|cbbtdec|apex|technical)\b.*(?:held\s+on|meeting|minutes)", re.I),
-    re.compile(r"^\s*(?:minutes\s+of\s+the\s+)?\d+(?:st|nd|rd|th)?\s*(?:meeting|dcc|dtab|cbbtdec)\s+(?:minutes|held\s+on)\b", re.I),
+    re.compile(r"^\s*(?:minutes\s+of\s+the\s+|recommendations?\s+of\s+(?:the\s+)?)(?:sec|dtab|dcc|ndac|ind|cbbtdec|apex|technical)\b", re.I),
+    re.compile(r"^\s*a\s+the\s+drugs\s+(?:&|and|\+)\s+cosmetics\s+rules", re.I),
 ]
+
+# Quoted drug inside a DTAB schedule-change agenda title (e.g. CHANGE IN SCHEDULE OF THE DRUG "ZOLPIDEM TARTRATE")
+_QUOTED_SCHEDULE_DRUG_RE = re.compile(
+    r"(?:schedule\s+of\s+(?:the\s+)?drug|drug\s+formulations?\s+containing|ban(?:ning)?\s+(?:of\s+)?(?:the\s+)?drug)\s*[\"'\u201c\u201d]([^\"'\u201c\u201d]{3,90})[\"'\u201c\u201d]",
+    re.I,
+)
+
+# CDSCO application / file number extraction regex
+APPLICATION_NUMBER_RE = re.compile(
+    r"(?:(?:f\.?\s*no\.?\s*[:\-]?\s*|file\s+no\.?\s*[:\-]?\s*)?"
+    r"(?:(?:snd|nd|ct|fdc|bio|imp|vet|ind|gct|ma|ba[\-\s]?be|md|ivd|4[\-\s]?md|12[\-\s]?\d{2}|4[\-\s]?0\d|x[\-\s]?11)"
+    r"(?:[\s/\-_:\(]*(?:form\s*44|ct\d*|ma|ff|dc|pt[\-\s]*\d+|misc[\-\s]*\d+|eoffice|\d{2,6})[\)\s/\-_]*){1,6}))",
+    re.I,
+)
 
 # File number / table header prefixes found in SEC / IND / VET extractions
 _FILE_PREFIX_PATTERNS = [
@@ -231,64 +288,84 @@ _FILE_PREFIX_PATTERNS = [
     re.compile(r"^\s*notification\s+(?:regarding|for|to)\s+(?:banning|prohibiting|prohibition\s+of|restricting|restriction\s+of|the\s+ban\s+on)?\s*", re.I),
     re.compile(
         r"^\s*(?:f\.?\s*no\.?\s*[:\-]?\s*|file\s+no\.?\s*[:\-]?\s*)?"
-        r"(?:vet|nd|ct|ind|bio|fdc|imp|snd|gct|m/s)[\s/:\-_]*(?:form\s*44[\s/:\-_]*)?"
-        r"(?:[a-z]{1,4}[\s/:\-_]*)?[\d\(\)\-\s/]{4,35}(?:eoffice|dc|vet|ct|nd)?[\s:\-]*",
+        r"(?:snd|nd|ct|fdc|bio|imp|vet|ind|gct|babe|ba-be|4-md|12-\d{2})[\s/:\-_]+"
+        r"(?:(?:ma|ct|ct05|ff|form\s*44|misc|dc|pt|imp|nd|vet|ba-be)[\s/:\-_]*)*"
+        r"[\d\(\)\-\s/]{4,35}(?:eoffice|dc|vet|ct|nd)?[\s:\-]*",
         re.I,
     ),
     re.compile(r"^\s*f\.?\s*no\.?\s*[:\-]?\s*[a-z0-9\-\(\)/\s]{4,35}?\s+(?=[A-Z][a-z]{3,})", re.I),
-    re.compile(r"^\s*(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of|bulk\s+drug\s+|new\s+drug\s+)", re.I),
+    re.compile(r"^\s*\(\s*\d{4,6}\s*\)\s*(?:dated\s+[\d./\-]+\s*)?", re.I),
+    re.compile(r"^\s*\d{2}\.\d{2}\.\d{4}\s+", re.I),
+    re.compile(r"^\s*(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of|bulk\s+drug\s+|new\s+drug\s+|nano\s+carrier\s+entrapped\s+|liposomal\s+|sterile\s+|freeze[\s\-]*dried\s+)", re.I),
 ]
 
-# Parenthetical annotations that describe regulatory scope / brand / salt rather than an ingredient
+# Parenthetical annotations describing regulatory scope / brand / salt / dosage rather than ingredient
 _PAREN_NOISE_RE = re.compile(
-    r"\(\s*(?:additional\s+[^)]*|brand\s+name[^)]*|new\s+drug[^)]*|fdc[^)]*|bulk\s+drug[^)]*|"
-    r"veterinary[^)]*|for\s+(?:human|animal|veterinary|dogs?|cats?|cows?|cattle|poultry|oral|iv|im|ophthalmic|topical|injection)[^)]*|"
-    r"as\s+[a-z\s\-]+|eq\.?\s*to\s+[^)]*|equivalent\s+to\s+[^)]*|sterile[^)]*|ip|bp|usp|ph\.?\s*eur\.?|"
+    r"\(\s*(?:additional\s+[^)]*|new\s+indication[^)]*|brand\s+name[^)]*|new\s+drug[^)]*|fdc[^)]*|bulk\s+drug[^)]*|"
+    r"veterinary[^)]*|orphan\s+drug[^)]*|synthetic\s+origin[^)]*|lyophilized[^)]*|mouth\s+dissolving[^)]*|"
+    r"controlled\s+release[^)]*|extended\s+release[^)]*|sustained\s+release[^)]*|intravenous\s+infusion[^)]*|"
+    r"pouch[^)]*|for\s+(?:human|animal|veterinary|dogs?|cats?|cows?|cattle|poultry|oral|iv|im|ophthalmic|topical|injection)[^)]*|"
+    r"as\s+[a-z\s\-]+|eq\.?\s*to\s+[^)]*|equivalent\s+to\s+[^)]*|sterile[^)]*|ip|bp|usp|ep|ph\.?\s*eur\.?|"
     r"removal\s+of\s+condition[^)]*|revised[^)]*|import[^)]*|manufacture[^)]*|each\s+[^)]*|"
-    r"[\d.,/\s]+(?:mg|mcg|ug|g|gm|ml|iu|%|w/v|w/w|v/v)[^)]*)\s*\)",
+    r"[\d.,/\s*x]+(?:mg|mcg|ug|g|gm|ml|iu|u|%|w/v|w/w|v/v|cm2?)[^)]*)\s*\)",
     re.I,
 )
 
-# Dosage forms / routes / pack qualifiers stripped when extracting canonical ingredient names
+# Comprehensive dosage form / route / release / pack descriptors stripped when deriving canonical base moiety
 _DOSAGE_FORM_WORDS = (
-    r"film[\s\-]*coated\s+tablets?|sugar[\s\-]*coated\s+tablets?|enteric[\s\-]*coated\s+tablets?|"
-    r"chewable\s+tablets?|dispersible\s+tablets?|effervescent\s+tablets?|orodispersible\s+tablets?|"
-    r"mouth\s+dissolving\s+tablets?|sustained[\s\-]*release\s+tablets?|extended[\s\-]*release\s+tablets?|"
-    r"controlled[\s\-]*release\s+tablets?|modified[\s\-]*release\s+tablets?|delayed[\s\-]*release\s+tablets?|"
-    r"bilayer(?:ed)?\s+tablets?|uncoated\s+tablets?|sublingual\s+tablets?|vaginal\s+tablets?|"
-    r"hard\s+gelatin\s+capsules?|soft\s+gelatin\s+capsules?|softgel\s+capsules?|sustained[\s\-]*release\s+capsules?|"
-    r"extended[\s\-]*release\s+capsules?|delayed[\s\-]*release\s+capsules?|modified[\s\-]*release\s+capsules?|"
+    r"film[\s\-]*coated\s+(?:bilayer(?:ed)?|trilayer(?:ed)?|sustained[\s\-]*release|extended[\s\-]*release|modified[\s\-]*release|delayed[\s\-]*release|prolonged[\s\-]*release|controlled[\s\-]*release)?\s*tablets?|"
+    r"film[\s\-]*coated\s+(?:bilayer(?:ed)?|trilayer(?:ed)?)|"
+    r"sugar[\s\-]*coated\s+tablets?|enteric[\s\-]*coated\s+tablets?|"
+    r"orally\s+disintegrating\s+(?:tablets?|strips?|films?|granules?)|"
+    r"orally\s+disintegrating|orodispersible\s+(?:tablets?|films?|strips?)|"
+    r"mouth\s+dissolving\s+(?:tablets?|granules?|films?|strips?)|mouth\s+dissolving|"
+    r"chewable\s+tablets?|dispersible\s+tablets?|effervescent\s+tablets?|"
+    r"sublingual\s+(?:spray|tablets?|films?|drops?|strips?)|sublingual|"
+    r"sustained[\s\-]*release\s+(?:tablets?|capsules?)?|extended[\s\-]*release\s+(?:tablets?|capsules?)?|"
+    r"controlled[\s\-]*release\s+(?:tablets?|capsules?)?|modified[\s\-]*release\s+(?:tablets?|capsules?)?|"
+    r"delayed[\s\-]*release\s+(?:tablets?|capsules?)?|prolonged[\s\-]*release\s+(?:tablets?|capsules?)?|"
+    r"immediate[\s\-]*release\s+(?:tablets?|capsules?)?|gastro[\s\-]*resistant\s*(?:tablets?|capsules?)?|"
+    r"bilayer(?:ed)?\s*(?:tablets?)?|trilayer(?:ed)?\s*(?:tablets?)?|uncoated\s+tablets?|"
+    r"hard\s+gelatin\s+capsules?|soft\s+gelatin\s+capsules?|softgel\s+capsules?|"
     r"intramammary\s+suspension|oral\s+suspension|ophthalmic\s+suspension|nasal\s+suspension|"
-    r"dry\s+powder\s+for\s+(?:injection|infusion|inhalation|oral\s+suspension)|"
-    r"lyophilized\s+powder\s+for\s+(?:injection|infusion)|powder\s+for\s+(?:injection|infusion|oral\s+solution|oral\s+suspension)|"
-    r"concentrate\s+for\s+solution\s+for\s+infusion|solution\s+for\s+(?:injection|infusion)|"
-    r"for\s+injection|for\s+infusion|for\s+iv\s+use|for\s+im\s+use|for\s+oral\s+use|"
+    r"dry\s+powder\s+for\s+(?:injection|infusion|inhalation|oral\s+suspension|oral\s+solution)|"
+    r"lyophilized\s+powder\s+for\s+(?:injection|infusion)|powder\s+for\s+(?:injection|infusion|inhalation|oral\s+solution|oral\s+suspension)|"
+    r"concentrate\s+for\s+solution\s+for\s+infusion|solution\s+for\s+(?:injection|infusion|inhalation)|"
+    r"for\s+injection|for\s+infusion|for\s+iv\s+infusion|for\s+iv\s+use|for\s+im\s+use|for\s+oral\s+use|"
     r"soluble\s+powder|oral\s+powder|dusting\s+powder|topical\s+gel|ophthalmic\s+solution|eye\s+drops|ear\s+drops|nasal\s+spray|"
-    r"oral\s+solution|oral\s+drops|dry\s+syrup|oral\s+syrup|metered\s+dose\s+inhaler|dry\s+powder\s+inhaler|"
-    r"pre[\-\s]*filled\s+syringe|transdermal\s+patch|"
+    r"oral\s+solution|oral\s+drops|oral\s+dispersion|dry\s+syrup|oral\s+syrup|metered\s+dose\s+inhaler|dry\s+powder\s+inhaler|"
+    r"pre[\-\s]*filled\s+(?:syringes?|pens?)|prefilled\s+(?:syringes?|pens?)|transdermal\s+patch|"
+    r"vaginal\s+(?:film|films|inserts?|tablets?|suppositories?|gel|cream)|"
+    r"film[\s\-]*forming\s+lotion|alcoholic\s+preparation|aqueous\s+injection|snus\s+pouch|"
     r"tablets?|tabs?\.?|capsules?|caps?\.?|injections?|inj\.?|infusions?|syrups?|suspensions?|"
     r"solutions?|powders?|creams?|ointments?|gels?|lotions?|drops?|sprays?|inhalers?|rotacaps?|"
-    r"respules?|suppositories?|pessaries?|granules?|sachets?|emulsions?|shampoos?|lozenges?|"
-    r"pastilles?|patches?|implants?|vials?|ampoules?|syringes?|cartridges?|otic|ophthalmic|topical|parenteral|"
-    r"intramammary|intramuscular|intravenous|subcutaneous|intrathecal|intravitreal|chewable|dispersible|soluble|"
-    r"sustained[\s\-]*release|extended[\s\-]*release|controlled[\s\-]*release|modified[\s\-]*release|delayed[\s\-]*release|"
-    r"immediate[\s\-]*release|prolonged[\s\-]*release|gastro[\s\-]*resistant"
+    r"respules?|suppositories?|suppository|pessaries?|granules?|sachets?|emulsions?|shampoos?|lozenges?|"
+    r"pastilles?|patches?|implants?|vials?|ampoules?|syringes?|cartridges?|bottles?|pens?|strips?|films?|pouches?|gargles?|dispersion|"
+    r"otic|ophthalmic|topical|parenteral|intramammary|intramuscular|intravenous|subcutaneous|intrathecal|intravitreal|"
+    r"chewable|dispersible|soluble|disintegrating|lyophilized|film[\s\-]*coated|sugar[\s\-]*coated|enteric[\s\-]*coated|uncoated|"
+    r"aqueous|orphan\s+drug|synthetic\s+origin|kit|combikit|co[\-\s]*pack"
 )
 _DOSAGE_FORM_RE = re.compile(rf"\b(?:{_DOSAGE_FORM_WORDS})\b", re.I)
 
-# Strength / quantity expressions
+# Release / pack abbreviations stripped when standalone tokens
+_RELEASE_ABBREV_RE = re.compile(r"\b(?:er|sr|xr|cr|mr|dr|ir|odt|pfs|pr|xl|la|od|dt|md|iv|im|sc)\b", re.I)
+
+# Strength / concentration expressions (including space-separated 'w v', 'w w', 'v v'!)
 _STRENGTH_RE = re.compile(
     r"(?:\b\d+(?:\.\d+)?(?:\s*[/\-]\s*\d+(?:\.\d+)?)*\s*"
-    r"(?:mg|mcg|μg|ug|gm|g|kg|ml|l|iu|kiu|miu|units?|meq|mmol|%|%w/v|%w/w|%v/v|w/v|w/w|v/v|ppm|billion|million|lakhs?|cfu|pfu)"
-    r"(?:\s*/\s*(?:\d+(?:\.\d+)?\s*)?(?:ml|g|gm|vial|dose|tablet|cap(?:sule)?|puff|actuation|spray|drop|syringe|ampoule|kg|5\s*ml))?|"
+    r"(?:mg|mcg|μg|ug|gm|g|kg|ml|l|iu|kiu|miu|u|units?|meq|mmol|%|%w/v|%w/w|%v/v|w/v|w/w|v/v|w\s+v|w\s+w|v\s+v|ppm|billion|million|lakhs?|cfu|pfu)"
+    r"(?:\s*/\s*(?:\d+(?:\.\d+)?\s*)?(?:ml|l|g|gm|vial|dose|tablet|cap(?:sule)?|puff|actuation|spray|drop|syringe|ampoule|kg|sachet|5\s*ml|0\.1\s*ml))?|"
+    r"\b(?:w/v|w/w|v/v|w\s+v|w\s+w|v\s+v|%w/v|%w/w|%v/v)\b|"
     r"\bper\s+(?:vial|dose|tablet|capsule|ml|syringe|ampoule|sachet|actuation|puff|g|gm|5\s*ml)\b|"
-    r"\beach\s+(?:tablet|capsule|vial|ml|5\s*ml|g|gm|sachet|syringe)\s+contains?\b|"
+    r"\beach\s+(?:tablet|capsule|vial|ml|5\s*ml|g|gm|sachet|syringe|kit)\s+contains?\b|"
+    r"\bin\s+\d+(?:\.\d+)?\s*ml\s*(?:vial|bottle|infusion|pfs|syringe)?\b|"
     r"\b\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?\b)",
     re.I,
 )
 
-# Standalone trailing numbers or pharmacopoeia tags
-_PHARMACOPOEIA_RE = re.compile(r"\b(?:i\.?p\.?|b\.?p\.?|u\.?s\.?p\.?|ph\.?\s*eur\.?|jp|ih|in[\-\s]*house)\b", re.I)
+# Standalone pharmacopoeia tags
+_PHARMACOPOEIA_RE = re.compile(r"\b(?:i\.?p\.?|b\.?p\.?|u\.?s\.?p\.?|e\.?p\.?|ph\.?\s*eur\.?|jp|ih|in[\-\s]*house)\b", re.I)
+
 _TRAILING_CLAUSE_RE = re.compile(
     r"\b(?:for\s+(?:dogs?|cats?|cows?|cattle|calves|horses?|poultry|broilers?|swine|pigs?|sheep|goats?|animals?|veterinary\s+use|human\s+use|treatment\s+of.*)|"
     r"formulations?\s+(?:for\s+)?(?:human|animal|veterinary|children|pediatric|paediatric|use\s+in\s+human|below\s+\d+).*|"
@@ -296,12 +373,32 @@ _TRAILING_CLAUSE_RE = re.compile(
     r"in\s+(?:immediate|sustained|extended|controlled|modified|delayed)[\s\-]*release.*|"
     r"in\s+(?:children|paediatric|pediatric|infants|animals?|food[\s\-]*producing\s+animals?).*|"
     r"additional\s+(?:strength|indication|pack\s+size|dosage\s+form|route).*|"
+    r"new\s+(?:indication|dosage\s+form|strength).*|"
     r"brand\s+name\s*[:\-]?.*)\s*$",
     re.I,
 )
 
 _EQ_TO_RE = re.compile(r"^(?P<salt>.+?)\s+(?:eq\.?\s*(?:to)?|equivalent\s+to)\s+(?P<base>.+)$", re.I)
 _AS_SALT_RE = re.compile(r"^(?P<base>.+?)\s*\(\s*as\s+(?P<salt>[^)]+)\s*\)(?P<rest>.*)$", re.I)
+
+# Concatenated CamelCase salt words e.g. FlavoxateHCl, EribulinMesylate
+_CONCAT_SALT_RE = re.compile(
+    r"([a-z]{4,})(HCl|HBr|Hydrochloride|Mesylate|Besylate|Tartrate|Fumarate|Maleate|Citrate|Succinate|Sodium|Potassium|Phosphate|Sulfate|Sulphate|Acetate)\b"
+)
+
+# Standalone noise words that must NEVER become canonical drugs or ingredients
+_NOISE_TOKENS = {
+    "tablet", "tablets", "capsule", "capsules", "injection", "infusion", "syrup", "suspension",
+    "powder", "solution", "cream", "ointment", "gel", "lotion", "drops", "spray", "inhaler",
+    "oral", "orally", "sublingual", "topical", "sterile", "fdc", "new drug", "bulk drug",
+    "per vial", "per dose", "vet", "form44", "file name", "drug name", "strength",
+    "additional strength", "additional indication", "additional dosage form", "disintegrating",
+    "film coated", "film coated bilayer", "film coated bilayered", "bilayer", "bilayered",
+    "extended release", "sustained release", "modified release", "controlled release",
+    "delayed release", "immediate release", "mouth dissolving", "w v", "w w", "v v",
+    "part", "kit", "pouch", "sachet", "vial", "bottle", "pen", "syringe", "strip", "strips",
+    "freeze dried", "cultured", "pooled", "human", "adult", "pediatric",
+}
 
 
 def compute_drug_stable_uid(composition_signature: str) -> str:
@@ -312,7 +409,11 @@ def compute_drug_stable_uid(composition_signature: str) -> str:
 
 def _smart_title_case(name: str) -> str:
     """Preserve pharmacopoeial acronyms (EDTA, ORS, BCG, HCl, etc.) while formatting clean display names."""
-    acronyms = {"edta", "ors", "bcg", "hiv", "hbv", "hcv", "hpv", "ig", "ivig", "pvp", "peg", "dna", "rna", "mrna", "tpa", "dpt", "dtap", "mmr", "opv", "ipv", "tt", "td", "b1", "b2", "b3", "b5", "b6", "b9", "b12", "c", "d", "d2", "d3", "e", "k", "k1", "k2"}
+    acronyms = {
+        "edta", "ors", "bcg", "hiv", "hbv", "hcv", "hpv", "ig", "ivig", "pvp", "peg",
+        "dna", "rna", "mrna", "tpa", "dpt", "dtap", "mmr", "opv", "ipv", "tt", "td",
+        "hpmc", "b1", "b2", "b3", "b5", "b6", "b9", "b12", "c", "d", "d2", "d3", "e", "k", "k1", "k2",
+    }
     words = name.split()
     out: list[str] = []
     for w in words:
@@ -327,67 +428,126 @@ def _smart_title_case(name: str) -> str:
     return " ".join(out)
 
 
+def parse_pharmaceutical_entity(raw_text: str) -> dict[str, str | None]:
+    """Structured V3 pharmaceutical entity parser (Section 8).
+
+    Separates application number, strength, concentration, ratio, dosage form,
+    administration route, release characteristics, salt/hydrate/ester forms, and
+    brand name from a raw formulation/query string without destroying chemical names.
+    """
+    text = " ".join((raw_text or "").strip().split())
+    if not text:
+        return {}
+
+    app_m = APPLICATION_NUMBER_RE.search(text)
+    app_no = app_m.group(0).strip(" ,.;:-") if app_m else None
+
+    # Brand name inside "(Brand Name: ...)"
+    brand_m = re.search(r"\(\s*brand\s+name\s*[:\-]\s*([^)]{2,80})\s*\)", text, re.I)
+    brand = brand_m.group(1).strip() if brand_m and "not submitted" not in brand_m.group(1).lower() else None
+
+    # Strength & concentration
+    strengths = [m.group(0).strip() for m in _STRENGTH_RE.finditer(text)]
+    strength = ", ".join(dict.fromkeys(strengths))[:240] if strengths else None
+    conc_m = re.search(r"\b\d+(?:\.\d+)?\s*(?:%\s*(?:w/v|w/w|v/v|w\s+v|w\s+w)?|(?:mg|mcg|ug|iu|u)\s*/\s*(?:\d+(?:\.\d+)?\s*)?ml)\b", text, re.I)
+    concentration = conc_m.group(0).strip() if conc_m else None
+
+    ratio_m = re.search(r"\b(\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?(?:\s*:\s*\d+(?:\.\d+)?)?)\b", text)
+    ratio = ratio_m.group(1).replace(" ", "") if ratio_m else None
+
+    df_m = _DOSAGE_FORM_RE.search(text)
+    dosage_form = df_m.group(0).strip() if df_m else None
+
+    route = None
+    for pat, lbl in [
+        (r"\bsublingual\b", "Sublingual"),
+        (r"\b(?:i\.?v\.?|intravenous)\b", "Intravenous"),
+        (r"\b(?:i\.?m\.?|intramuscular)\b", "Intramuscular"),
+        (r"\b(?:s\.?c\.?|subcutaneous)\b", "Subcutaneous"),
+        (r"\bintramammary\b", "Intramammary"),
+        (r"\b(?:ophthalmic|eye\s+drops?)\b", "Ophthalmic"),
+        (r"\b(?:otic|ear\s+drops?)\b", "Otic"),
+        (r"\b(?:nasal|intranasal)\b", "Nasal"),
+        (r"\b(?:inhalation|inhaler|nebulis|respule)\b", "Inhalation"),
+        (r"\b(?:transdermal)\b", "Transdermal"),
+        (r"\b(?:topical|cream|ointment|lotion|dermal|gel)\b", "Topical"),
+        (r"\b(?:vaginal|pessar)\b", "Vaginal"),
+        (r"\b(?:rectal|suppositor)\b", "Rectal"),
+        (r"\b(?:oral|orally|tablet|capsule|syrup|chewable|dispersible|lozenge|mouth\s+dissolving|gargle)\b", "Oral"),
+        (r"\b(?:injection|infusion|parenteral)\b", "Parenteral"),
+    ]:
+        if re.search(pat, text, re.I):
+            route = lbl
+            break
+
+    release = None
+    for pat, lbl in [
+        (r"\b(?:orally\s+disintegrating|orodispersible|\bodt\b|mouth\s+dissolving)\b", "Orally Disintegrating (ODT)"),
+        (r"\b(?:sustained[\s\-]*release|\bsr\b)\b", "Sustained Release (SR)"),
+        (r"\b(?:extended[\s\-]*release|\ber\b|\bxr\b)\b", "Extended Release (ER/XR)"),
+        (r"\b(?:prolonged[\s\-]*release|\bpr\b)\b", "Prolonged Release (PR)"),
+        (r"\b(?:controlled[\s\-]*release|\bcr\b)\b", "Controlled Release (CR)"),
+        (r"\b(?:modified[\s\-]*release|\bmr\b)\b", "Modified Release (MR)"),
+        (r"\b(?:delayed[\s\-]*release|\bdr\b|enteric[\s\-]*coated|gastro[\s\-]*resistant)\b", "Delayed / Enteric-Coated Release"),
+        (r"\b(?:immediate[\s\-]*release|\bir\b)\b", "Immediate Release"),
+        (r"\b(?:bilayer(?:ed)?|trilayer(?:ed)?)\b", "Bilayer / Multilayer Release"),
+        (r"\bdispersible\b", "Dispersible"),
+    ]:
+        if re.search(pat, text, re.I):
+            release = lbl
+            break
+
+    low = text.lower()
+    hydrate = next((h for h in _HYDRATE_SUFFIXES if re.search(rf"\b{re.escape(h)}\b", low)), None)
+    ester = next((e for e in _ESTER_SUFFIXES if re.search(rf"\b{re.escape(e)}\b", low)), None)
+    salt_forms: list[str] = []
+    _salt_norm_map = {
+        "tartarate": "Tartrate",
+        "hemitartarate": "Hemitartrate",
+        "bitartarate": "Bitartrate",
+        "hcl": "Hydrochloride",
+        "hbr": "Hydrobromide",
+        "sulphate": "Sulfate",
+        "bisulphate": "Bisulfate",
+        "hemisulphate": "Hemisulfate",
+    }
+    words_low = re.findall(r"[a-z]+", low)
+    if len(words_low) >= 2:
+        for suf in _STRIPPABLE_SALT_SUFFIXES:
+            if suf in _HYDRATE_SUFFIXES or suf in _ESTER_SUFFIXES:
+                continue
+            if re.search(rf"\b{re.escape(suf)}\b", low):
+                lbl = _salt_norm_map.get(suf, suf.title())
+                if lbl not in salt_forms:
+                    salt_forms.append(lbl)
+
+    return {
+        "application_number": app_no,
+        "brand_name": brand,
+        "strength": strength,
+        "concentration": concentration,
+        "ingredient_ratio": ratio,
+        "dosage_form": dosage_form,
+        "route": route,
+        "release_characteristics": release,
+        "hydrate_form": hydrate,
+        "ester_form": ester,
+        "salt_forms": salt_forms,
+    }
+
+
 def extract_formulation_details(decision: dict[str, Any]) -> dict[str, str | None]:
     """Extract preserved formulation metadata (strength, ratio, dosage_form, route, release, indication, approval_type)."""
     raw_name = (decision.get("drug_name") or "").strip()
     rec = (decision.get("exact_recommendation") or "").strip()
     prop = (decision.get("proposal_description") or "").strip()
-    combined = f"{raw_name} {prop} {rec}"
+    parsed = parse_pharmaceutical_entity(f"{raw_name} {prop[:260]}")
 
-    strength = (decision.get("strength") or "").strip() or None
-    if not strength:
-        found = [m.group(0).strip() for m in _STRENGTH_RE.finditer(raw_name)]
-        if found:
-            strength = ", ".join(dict.fromkeys(found))[:240]
-
-    # Ratio detection (e.g., 2:1, 4:1, 1000mg/500mg)
-    ratio = (decision.get("ingredient_ratio") or "").strip() or None
-    if not ratio:
-        rm = re.search(r"\b(\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?(?:\s*:\s*\d+(?:\.\d+)?)?)\b", combined)
-        if rm:
-            ratio = rm.group(1).replace(" ", "")
-
-    dosage_form = (decision.get("dosage_form") or "").strip() or None
-    if not dosage_form:
-        dm = _DOSAGE_FORM_RE.search(raw_name) or _DOSAGE_FORM_RE.search(prop[:220])
-        if dm:
-            dosage_form = dm.group(0).strip()
-
-    route = (decision.get("route") or "").strip() or None
-    if not route:
-        for pat, lbl in [
-            (r"\b(?:i\.?v\.?|intravenous)\b", "Intravenous"),
-            (r"\b(?:i\.?m\.?|intramuscular)\b", "Intramuscular"),
-            (r"\b(?:s\.?c\.?|subcutaneous)\b", "Subcutaneous"),
-            (r"\bintramammary\b", "Intramammary"),
-            (r"\b(?:ophthalmic|eye\s+drops?)\b", "Ophthalmic"),
-            (r"\b(?:otic|ear\s+drops?)\b", "Otic"),
-            (r"\b(?:nasal|intranasal)\b", "Nasal"),
-            (r"\b(?:inhalation|inhaler|nebulis|respule)\b", "Inhalation"),
-            (r"\b(?:topical|cream|ointment|lotion|dermal|transdermal)\b", "Topical"),
-            (r"\b(?:vaginal|pessar)\b", "Vaginal"),
-            (r"\b(?:rectal|suppositor)\b", "Rectal"),
-            (r"\b(?:oral|tablet|capsule|syrup|chewable|dispersible|lozenge)\b", "Oral"),
-            (r"\b(?:injection|infusion|parenteral)\b", "Parenteral"),
-        ]:
-            if re.search(pat, f"{raw_name} {dosage_form or ''}", re.I):
-                route = lbl
-                break
-
-    release = (decision.get("release_characteristics") or "").strip() or None
-    if not release:
-        for pat, lbl in [
-            (r"\b(?:sustained[\s\-]*release|\bsr\b)\b", "Sustained Release (SR)"),
-            (r"\b(?:extended[\s\-]*release|\ber\b|\bxr\b)\b", "Extended Release (ER/XR)"),
-            (r"\b(?:controlled[\s\-]*release|\bcr\b)\b", "Controlled Release (CR)"),
-            (r"\b(?:modified[\s\-]*release|\bmr\b)\b", "Modified Release (MR)"),
-            (r"\b(?:delayed[\s\-]*release|\bdr\b|enteric[\s\-]*coated|gastro[\s\-]*resistant)\b", "Delayed / Enteric-Coated Release"),
-            (r"\b(?:immediate[\s\-]*release|\bir\b)\b", "Immediate Release"),
-            (r"\b(?:orodispersible|mouth\s+dissolving|dispersible)\b", "Dispersible / ODT"),
-        ]:
-            if re.search(pat, f"{raw_name} {prop[:220]}", re.I):
-                release = lbl
-                break
+    strength = (decision.get("strength") or "").strip() or parsed.get("strength")
+    ratio = (decision.get("ingredient_ratio") or "").strip() or parsed.get("ingredient_ratio")
+    dosage_form = (decision.get("dosage_form") or "").strip() or parsed.get("dosage_form")
+    route = (decision.get("route") or "").strip() or parsed.get("route")
+    release = (decision.get("release_characteristics") or "").strip() or parsed.get("release_characteristics")
 
     indication = (decision.get("indication") or "").strip() or None
     if not indication:
@@ -403,7 +563,6 @@ def extract_formulation_details(decision: dict[str, Any]) -> dict[str, str | Non
             elif ind_val.lower() == "as approved":
                 indication = "As approved"
 
-    # Approval type classification
     approval_type = (decision.get("approval_type") or "").strip() or None
     if not approval_type:
         low_all = f"{raw_name} {rec} {prop}".lower()
@@ -457,7 +616,7 @@ class CanonicalDrugResolution:
 
 
 class CanonicalIngredientResolver:
-    """In-memory accelerated resolver backed by the SQLite ingredients & ingredient_aliases tables."""
+    """In-memory accelerated V3 resolver backed by SQLite ingredients & validated aliases."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
@@ -480,11 +639,17 @@ class CanonicalIngredientResolver:
         ).fetchall():
             self._alias_to_ing[r["normalized_alias"]] = int(r["ingredient_id"])
 
-    def _resolve_base_ingredient_record(self, raw_token: str) -> tuple[str, int | None, str | None]:
-        """Resolve a single cleaned ingredient token to (canonical_base_name, base_ingredient_id, observed_salt_form)."""
+    def _clean_pharmaceutical_token(self, raw_token: str) -> tuple[str, str | None]:
+        """Strip pharmaceutical descriptors (dosage forms, routes, strengths, w/v) while recording exact salt form."""
         token = " ".join((raw_token or "").strip().split())
         if not token:
-            return "", None, None
+            return "", None
+
+        # Separate concatenated CamelCase salts & digits e.g. FlavoxateHCl, Tablets180mg, I.P.15mg
+        token = _CONCAT_SALT_RE.sub(r"\1 \2", token)
+        token = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|gm|ml|iu|%))", " ", token, flags=re.I)
+        token = re.sub(r"(?<=\d)\.(?=[A-Za-z])", " ", token)
+        token = re.sub(r"(?<=[a-z])\.(?=[a-z]{3,})", " ", token, flags=re.I)
 
         observed_salt: str | None = None
 
@@ -498,7 +663,7 @@ class CanonicalIngredientResolver:
             if base_part and len(base_part) >= 2:
                 token = base_part
 
-        # Handle "Ceftriaxone (As sodium)" -> base="Ceftriaxone", salt="Ceftriaxone (As sodium)"
+        # Handle "Ceftriaxone (As sodium)"
         as_m = _AS_SALT_RE.match(token)
         if as_m:
             base_part = f"{as_m.group('base').strip()} {as_m.group('rest').strip()}".strip()
@@ -507,21 +672,29 @@ class CanonicalIngredientResolver:
                 observed_salt = f"{as_m.group('base').strip()} {salt_label}"
                 token = base_part
 
-        # Strip remaining pharmacopoeia tags, dosage forms, strengths, and noise punctuation
-        token = re.sub(r"(?<=\d)\.(?=[A-Za-z])", " ", token)  # e.g. 1000mg.injection -> 1000mg injection
-        token = re.sub(r"(?<=[a-z])\.(?=[a-z]{3,})", " ", token, flags=re.I)
+        # Strip descriptors iteratively so adjacent descriptors like "Orally Disintegrating Tablet 5mg/10mg" clear cleanly
         token = _PAREN_NOISE_RE.sub(" ", token)
         token = _STRENGTH_RE.sub(" ", token)
         token = _DOSAGE_FORM_RE.sub(" ", token)
+        token = _DOSAGE_FORM_RE.sub(" ", token)  # second pass catches nested descriptors
         token = _PHARMACOPOEIA_RE.sub(" ", token)
         token = _TRAILING_CLAUSE_RE.sub(" ", token)
-        # Strip leading/trailing isolated numbers, slashes, dots, commas, dashes
+        token = _RELEASE_ABBREV_RE.sub(" ", token)
+
+        # Strip isolated numbers and filler words
         token = re.sub(r"(?:^|(?<=\s))\d+(?:\.\d+)?(?:\s*[/\-]\s*\d+(?:\.\d+)?)*(?=\s|$)", " ", token)
-        token = re.sub(r"\b(?:eq\.?\s*to|eq\.?|equivalent\s+to|contains|containing|each|with|for|in|of|and|as|sterile|oral|topical|use|only|usp|bp|ip|formulations?|dosage\s+forms?|dosage)\b", " ", token, flags=re.I)
-        token = re.sub(r"[\[\]\(\)\{\}:;\"'`\u2022\uf0b7]+", " ", token)
+        token = re.sub(
+            r"\b(?:eq\.?\s*to|eq\.?|equivalent\s+to|contains|containing|each|with|for|in|of|and|as|"
+            r"sterile|oral|orally|topical|use|only|usp|bp|ip|ep|formulations?|dosage\s+forms?|dosage|"
+            r"part\s*\(?[ab]\)?|additional|new|strength|indication)\b",
+            " ",
+            token,
+            flags=re.I,
+        )
+        token = re.sub(r"[\[\]\(\)\{\}:;\"'`\u201c\u201d\u2022\uf0b7]+", " ", token)
         token = " ".join(token.split()).strip(" ,.-+/&")
 
-        # Handle duplicated phrase like "Ceftriaxone Sodium Ceftriaxone Sodium" -> "Ceftriaxone Sodium"
+        # Deduplicate repeated consecutive words ("Ceftriaxone Sodium Ceftriaxone Sodium")
         words = token.split()
         if len(words) >= 2 and len(words) % 2 == 0:
             half = len(words) // 2
@@ -530,12 +703,19 @@ class CanonicalIngredientResolver:
         elif len(words) >= 2 and words[0].lower() == words[1].lower():
             token = " ".join(words[1:])
 
+        return token, observed_salt
+
+    def _resolve_base_ingredient_record(self, raw_token: str) -> tuple[str, int | None, str | None]:
+        """Resolve a single raw ingredient token to (canonical_base_name, base_ingredient_id, observed_salt_form)."""
+        token, observed_salt = self._clean_pharmaceutical_token(raw_token)
         if not token or len(token) < 2:
             return "", None, observed_salt
 
         tk_norm = norm_text(token)
+        if tk_norm in _NOISE_TOKENS:
+            return "", None, observed_salt
 
-        # 1. Built-in pharmacopoeial synonym check first
+        # 1. Validated built-in INN/pharmacopoeial synonyms
         if tk_norm in _BUILTIN_SYNONYMS:
             canon = _BUILTIN_SYNONYMS[tk_norm]
             c_norm = norm_text(canon)
@@ -545,8 +725,8 @@ class CanonicalIngredientResolver:
                 canon = self._ing_by_id[cid]["canonical_name"]
             return canon, cid, observed_salt
 
-        # 2. Direct DB lookup (exact ingredient or validated alias -> walk to base_moiety_id!)
-        iid = self._ing_by_key.get(tk_norm) or self._alias_to_ing.get(tk_norm)
+        # 2. Direct DB validated alias or ingredient lookup -> walk to base_moiety_id
+        iid = self._alias_to_ing.get(tk_norm) or self._ing_by_key.get(tk_norm)
         if iid is not None:
             rec = self._ing_by_id.get(iid)
             if rec:
@@ -557,31 +737,43 @@ class CanonicalIngredientResolver:
                         if not observed_salt and rec["is_salt_form"]:
                             observed_salt = rec["canonical_name"]
                         return base_rec["canonical_name"], base_id, observed_salt
-                # Check if the DB canonical name itself has a strippable salt suffix
-                stripped_base, stripped_salt = self._strip_conservative_salt(rec["canonical_name"])
+
+                # If this ingredient row is an uncleaned legacy formulation/salt string, clean & strip salt!
+                rec_clean, rec_salt = self._clean_pharmaceutical_token(rec["canonical_name"])
+                stripped_base, stripped_salt = self._strip_conservative_salt(rec_clean or rec["canonical_name"])
                 if stripped_base and norm_text(stripped_base) != tk_norm:
                     b_norm = norm_text(stripped_base)
                     b_canon = _BUILTIN_SYNONYMS.get(b_norm, stripped_base)
-                    b_id = self._ing_by_key.get(norm_text(b_canon)) or self._alias_to_ing.get(norm_text(b_canon))
+                    b_id = self._alias_to_ing.get(norm_text(b_canon)) or self._ing_by_key.get(norm_text(b_canon))
                     if b_id and self._ing_by_id.get(b_id, {}).get("base_moiety_id"):
                         b_id = int(self._ing_by_id[b_id]["base_moiety_id"])
                         b_canon = self._ing_by_id[b_id]["canonical_name"]
                     if not observed_salt:
-                        observed_salt = stripped_salt
-                    return _smart_title_case(b_canon) if b_id is None else self._ing_by_id[b_id]["canonical_name"], b_id, observed_salt
+                        observed_salt = stripped_salt or rec_salt
+                    return (_smart_title_case(b_canon) if b_id is None else self._ing_by_id[b_id]["canonical_name"]), b_id, observed_salt
+
+                # If cleaning stripped formulation noise from a legacy ingredient row (e.g. "Zolpidem Sublingual W V" -> "Zolpidem")
+                if rec_clean and norm_text(rec_clean) != norm_text(rec["canonical_name"]):
+                    rc_norm = norm_text(rec_clean)
+                    rc_canon = _BUILTIN_SYNONYMS.get(rc_norm, _smart_title_case(rec_clean))
+                    rc_id = self._alias_to_ing.get(norm_text(rc_canon)) or self._ing_by_key.get(norm_text(rc_canon))
+                    return rc_canon, rc_id, observed_salt or rec_salt
+
                 return rec["canonical_name"], iid, observed_salt
 
-        # 3. Conservative salt suffix stripping on unknown/unlinked token
+        # 3. Conservative salt / hydrate / ester suffix stripping on unknown token
         stripped_base, stripped_salt = self._strip_conservative_salt(token)
         if stripped_base:
             if not observed_salt and stripped_salt:
                 observed_salt = stripped_salt
             sb_norm = norm_text(stripped_base)
+            if sb_norm in _NOISE_TOKENS:
+                return "", None, observed_salt
             if sb_norm in _BUILTIN_SYNONYMS:
                 canon = _BUILTIN_SYNONYMS[sb_norm]
                 cid = self._ing_by_key.get(norm_text(canon))
                 return canon, cid, observed_salt
-            cid = self._ing_by_key.get(sb_norm) or self._alias_to_ing.get(sb_norm)
+            cid = self._alias_to_ing.get(sb_norm) or self._ing_by_key.get(sb_norm)
             if cid is not None:
                 rec = self._ing_by_id[cid]
                 if rec.get("base_moiety_id"):
@@ -593,14 +785,12 @@ class CanonicalIngredientResolver:
         return _smart_title_case(token), None, observed_salt
 
     def _strip_conservative_salt(self, token: str) -> tuple[str | None, str | None]:
-        """Strip trailing pharmaceutical counter-ion/hydrate suffixes without corrupting inorganic/element drugs."""
-        orig = " ".join(token.strip().split())
-        low = orig.lower()
+        """Strip trailing counter-ion/hydrate/ester suffixes while preserving inorganic/element drugs."""
+        orig = " ".join((token or "").strip().split())
         current = orig
         changed = False
 
-        # Iterate up to 2 passes (e.g. "Lidocaine hydrochloride monohydrate" -> "Lidocaine")
-        for _ in range(2):
+        for _ in range(3):
             matched_pass = False
             low_cur = current.lower()
             for suf in _STRIPPABLE_SALT_SUFFIXES:
@@ -608,8 +798,10 @@ class CanonicalIngredientResolver:
                     stem = current[: -(len(suf) + 1)].strip(" ,.-")
                     stem_low = stem.lower()
                     if len(stem_low) >= 4 and stem_low not in _INORGANIC_BASE_GUARD:
-                        # Guard against stripping 'nitrate' from 'isosorbide dinitrate' / 'bismuth subnitrate'
+                        # Guard inorganic/ester identities where stripping would alter core chemistry
                         if suf == "nitrate" and (stem_low.endswith("sub") or "isosorbide" in stem_low):
+                            continue
+                        if suf == "acetonide" and stem_low not in ("triamcinolone", "fluocinolone"):
                             continue
                         current = stem
                         changed = True
@@ -628,23 +820,19 @@ class CanonicalIngredientResolver:
         if not text:
             return []
 
-        # Strip file-number / header prefixes
         for pat in _FILE_PREFIX_PATTERNS:
             text = pat.sub("", text).strip()
 
-        # Strip trailing brand name / target species notes before splitting
         text = re.sub(r"\(\s*brand\s+name\s*[:\-]?[^)]*\)", " ", text, flags=re.I)
         text = _TRAILING_CLAUSE_RE.sub("", text).strip()
 
-        # Primary delimiters: '+', ' plus ', ' with '
         if "+" in text:
             raw_parts = [p.strip() for p in text.split("+") if p.strip()]
         else:
-            # Split on ' plus ', ' & ', ' and ', or comma lists (when not inside chemical nomenclature like 1,2-)
+            # Do NOT split biological product names on 'and' unless clearly two chemical names
             parts = re.split(r"\s+(?:plus|&|and)\s+|(?<!\d),\s+(?!\d)", text, flags=re.I)
             raw_parts = [p.strip() for p in parts if p.strip()]
 
-        # Clean up empty or purely numeric/strength fragments (e.g. "10 mg, 15 mg and 50 mg")
         cleaned: list[str] = []
         for p in raw_parts:
             p_chk = _STRENGTH_RE.sub(" ", p)
@@ -653,6 +841,30 @@ class CanonicalIngredientResolver:
             if len(p_chk) >= 2:
                 cleaned.append(p)
         return cleaned
+
+    def resolve_query_to_canonical_ingredients(self, raw_query: str) -> list[dict[str, Any]]:
+        """Helper used by UnifiedSearchService to resolve a user query (including formulations/salts) to canonical ingredients."""
+        parts = self._split_raw_composition(raw_query)
+        resolved: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for part in parts:
+            canon_name, base_id, obs_salt = self._resolve_base_ingredient_record(part)
+            if not canon_name:
+                continue
+            nk = norm_text(canon_name)
+            if nk in _NOISE_TOKENS or nk in seen:
+                continue
+            seen.add(nk)
+            resolved.append(
+                {
+                    "canonical_name": canon_name,
+                    "normalized_key": nk,
+                    "ingredient_id": base_id,
+                    "observed_salt": obs_salt,
+                    "raw_part": part,
+                }
+            )
+        return resolved
 
     def resolve_decision(
         self,
@@ -666,11 +878,20 @@ class CanonicalIngredientResolver:
         raw_mfr = " ".join((decision.get("manufacturer_name") or "").strip().split())
         raw_rec = " ".join((decision.get("exact_recommendation") or "").strip().split())
 
-        # Fallback: some historical rows placed drug composition in manufacturer_name when drug_name was blank
-        if not raw_drug_name and raw_mfr and ("+" in raw_mfr or raw_mfr.lower().startswith("fdc/")):
-            raw_drug_name = raw_mfr
+        # Special recovery: DTAB schedule-change titles naming a specific drug in quotes
+        # e.g. CONSIDERATION OF PROPOSAL FOR CHANGE IN SCHEDULE OF THE DRUG "ZOLPIDEM TARTRATE" FROM SCHEDULE H1 TO SCHEDULE H
+        quoted_drug_override: str | None = None
+        qm = _QUOTED_SCHEDULE_DRUG_RE.search(raw_drug_name)
+        if qm:
+            quoted_drug_override = qm.group(1).strip()
 
-        # Fallback: IND/SEC rows where drug_name is empty but exact_recommendation begins with "IND-... \n <Drug> 400 mg Tablet"
+        # Fallback: shifted SEC rows that placed application number + drug formulation into manufacturer_name
+        if not raw_drug_name and raw_mfr:
+            if APPLICATION_NUMBER_RE.match(raw_mfr) or "+" in raw_mfr or "%" in raw_mfr or _DOSAGE_FORM_RE.search(raw_mfr):
+                # Ensure it's not a real company name like "M/s Sun Pharmaceutical Industries Ltd."
+                if not re.search(r"\b(?:m/s\.?|pvt\.?|private|ltd\.?|limited|pharma(?:ceuticals?)?|laborator(?:y|ies)|healthcare|lifesciences?)\b", raw_mfr, re.I):
+                    raw_drug_name = raw_mfr
+
         if not raw_drug_name and not raw_fdc and not raw_act:
             if not raw_rec or raw_rec.lower() in (
                 "the firm did not attend the meeting.",
@@ -681,10 +902,9 @@ class CanonicalIngredientResolver:
                     mapping_status="unmapped_missing_name",
                     mapping_notes="Decision record has no extracted drug name or active ingredient.",
                 )
-            # Check for explicit "new drug <Name> tablet/capsule/injection" pattern in recommendation
             m_rec = re.search(
-                r"(?:new\s+drug|drug|fdc\s+of|permission\s+to\s+manufacture\s+and\s+market\s+(?:of\s+)?)\s+"
-                r"([A-Z][A-Za-z0-9\-\+\s/]{2,75}?)\s+(?:tablets?|capsules?|injections?|infusions?|syrups?|suspensions?|creams?|gels?|drops?|powders?|solutions?|\d+\s*(?:mg|mcg|g|ml))",
+                r"(?:new\s+drug|drug|fdc\s+of|permission\s+to\s+manufacture\s+and\s+market\s+(?:of\s+)?|import\s+and\s+market\s+(?:of\s+)?)\s+"
+                r"([A-Z][A-Za-z0-9\-\+\s/]{2,75}?)\s+(?:tablets?|capsules?|injections?|infusions?|syrups?|suspensions?|creams?|gels?|drops?|powders?|solutions?|sprays?|\d+\s*(?:mg|mcg|g|ml|%))",
                 raw_rec,
             )
             if m_rec:
@@ -696,31 +916,29 @@ class CanonicalIngredientResolver:
                     mapping_notes="No drug name present in structured fields.",
                 )
 
-        # Reject purely administrative / policy DTAB/DCC items (but NEVER reject Section 26A drug ban notifications)
         check_title = raw_drug_name or raw_fdc or raw_act
         comm_low = (decision.get("committee_name") or "").lower()
         is_ban_or_restriction = "banned drugs" in comm_low or "regulatory restrictions" in comm_low
-        if not is_ban_or_restriction and any(pat.search(check_title) for pat in _NON_DRUG_POLICY_PATTERNS):
+        if not quoted_drug_override and not is_ban_or_restriction and any(pat.search(check_title) for pat in _NON_DRUG_POLICY_PATTERNS):
             return CanonicalDrugResolution(
                 is_drug_entity=False,
                 published_name=raw_drug_name or None,
                 mapping_status="unmapped_non_drug",
-                mapping_notes="Administrative/policy agenda item rather than a specific drug product.",
+                mapping_notes="Administrative/policy agenda item or meeting title rather than a specific drug product.",
             )
 
-        # Determine source text for ingredient extraction:
-        # Prefer structured drug_name when it contains explicit '+' or salt eq. info; compare with fdc_composition / active_ingredients_text.
-        source_text = raw_fdc or raw_act or raw_drug_name
-        # If raw_drug_name has "+" and source_text doesn't, prefer raw_drug_name
-        if "+" in raw_drug_name and "+" not in source_text:
-            source_text = raw_drug_name
-        # If source_text is messy duplicated salt text while raw_drug_name has clean "eq. to" or "(As sodium)", parse raw_drug_name too
-        if "eq. to" in raw_drug_name.lower() or "(as " in raw_drug_name.lower():
-            source_text = raw_drug_name
+        # Pick cleanest source text
+        if quoted_drug_override:
+            source_text = quoted_drug_override
+        else:
+            source_text = raw_fdc or raw_act or raw_drug_name
+            if "+" in raw_drug_name and "+" not in source_text:
+                source_text = raw_drug_name
+            if "eq. to" in raw_drug_name.lower() or "eq." in raw_drug_name.lower() or "(as " in raw_drug_name.lower():
+                source_text = raw_drug_name
 
         parts = self._split_raw_composition(source_text)
 
-        # Resolve each candidate part to its canonical base moiety
         resolved_map: dict[str, dict[str, Any]] = {}
         salt_forms: list[str] = []
 
@@ -728,9 +946,8 @@ class CanonicalIngredientResolver:
             canon_name, base_id, obs_salt = self._resolve_base_ingredient_record(part)
             if not canon_name or len(canon_name) < 2:
                 continue
-            # Filter out stray noise tokens that are not drug names
             cn_low = norm_text(canon_name)
-            if cn_low in {"tablet", "tablets", "capsule", "capsules", "injection", "syrup", "suspension", "powder", "solution", "cream", "gel", "drops", "oral", "sterile", "fdc", "new drug", "bulk drug", "per vial", "per dose", "vet", "form44", "file name", "drug name", "strength", "additional strength", "additional indication"}:
+            if cn_low in _NOISE_TOKENS:
                 continue
             if obs_salt and obs_salt not in salt_forms:
                 salt_forms.append(obs_salt)
@@ -741,7 +958,6 @@ class CanonicalIngredientResolver:
                     "ingredient_id": base_id,
                 }
 
-        # If string parsing yielded nothing, fall back to already-linked decision_ingredients
         if not resolved_map and linked_ingredients:
             for li in linked_ingredients:
                 canon_name, base_id, obs_salt = self._resolve_base_ingredient_record(
@@ -750,6 +966,8 @@ class CanonicalIngredientResolver:
                 if not canon_name:
                     continue
                 cn_low = norm_text(canon_name)
+                if cn_low in _NOISE_TOKENS:
+                    continue
                 if obs_salt and obs_salt not in salt_forms:
                     salt_forms.append(obs_salt)
                 if cn_low not in resolved_map:
@@ -767,20 +985,18 @@ class CanonicalIngredientResolver:
                 mapping_notes="Could not extract a valid active ingredient name from record.",
             )
 
-        # Deterministic sorted order -> Ceftriaxone + Sulbactam == Sulbactam + Ceftriaxone
         sorted_items = sorted(resolved_map.values(), key=lambda x: x["normalized_key"])
         ing_count = len(sorted_items)
 
-        # Flag suspicious / noisy / truncated extractions as ambiguous instead of false merging
         is_ambiguous = False
         notes: list[str] = []
-        if any(len(it["canonical_name"]) > 70 for it in sorted_items):
+        if any(len(it["canonical_name"]) > 68 for it in sorted_items):
             is_ambiguous = True
             notes.append("Long/narrative ingredient token requires reviewer verification.")
-        if ing_count > 10:
+        if ing_count > 8:
             is_ambiguous = True
             notes.append(f"High ingredient count ({ing_count}) parsed from free text.")
-        if re.search(r"\b(?:f\.?\s*no\.?|proposal\s+for|consideration\s+of)\b", " ".join(it["canonical_name"] for it in sorted_items), re.I):
+        if re.search(r"\b(?:f\.?\s*no\.?|proposal\s+for|consideration\s+of|drugs\s+and\s+cosmetics\s+rules)\b", " ".join(it["canonical_name"] for it in sorted_items), re.I):
             is_ambiguous = True
             notes.append("Residual file/agenda phrasing detected in parsed name.")
 

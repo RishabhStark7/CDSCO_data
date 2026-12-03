@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request
 from backend.config import CONTROLLED_CLASSIFICATIONS
 from backend.search.engine import RegulatorySearchEngine
 from backend.search.external import build_external_search_links
+from backend.search.unified_search import UnifiedSearchService
 
 router = APIRouter(prefix="/api", tags=["search"])
 
@@ -61,8 +62,8 @@ def autocomplete(
     category: str = Query("all"),
     limit: int = Query(12, ge=1, le=30),
 ):
-    engine = RegulatorySearchEngine(request.app.state.db)
-    return {"suggestions": engine.autocomplete(prefix=q, category=category, limit=limit)}
+    svc = UnifiedSearchService(request.app.state.db)
+    return {"suggestions": svc.autocomplete(prefix=q, category=category, limit=limit)}
 
 
 @router.get("/external-search")

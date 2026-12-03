@@ -15,7 +15,7 @@ from backend.drug_intelligence.monograph_service import (
     export_drug_monograph_xlsx,
     get_drug_monograph,
 )
-from backend.search.engine import RegulatorySearchEngine
+from backend.search.unified_search import UnifiedSearchService
 
 router = APIRouter(prefix="/api", tags=["drugs"])
 
@@ -42,14 +42,15 @@ def search_unique_drugs(
     data_layer: str | None = Query(None),
     intended_use: str | None = Query(None, description="All | HUMAN | VETERINARY | HUMAN_AND_VETERINARY | UNSPECIFIED"),
     drug_type: str | None = Query(None, description="all | single | fdc"),
-    sort: str = Query("newest"),
+    sort: str = Query("relevance", description="relevance | newest | oldest | alpha | records"),
+    exact_literal: bool = Query(False, description="Skip fuzzy/prefix correction and search literal wording"),
     confirm_normalized: bool = Query(False),
     limit: int = Query(60, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
-    """Return consolidated Unique Drug Cards (1 unique drug/FDC = 1 card) preserving strict FDC matching."""
-    engine = RegulatorySearchEngine(request.app.state.db)
-    return engine.search_drugs(
+    """Unified V3 Drug-Centric & Multi-Entity Search preserving strict FDC matching and fuzzy typo tolerance."""
+    svc = UnifiedSearchService(request.app.state.db)
+    return svc.search_unified(
         query=q,
         mode=mode,
         committee=committee,
@@ -58,12 +59,10 @@ def search_unique_drugs(
         date_from=date_from,
         date_to=date_to,
         classification=classification,
-        proposal_type=proposal_type,
-        verification_status=verification_status,
-        data_layer=data_layer,
         intended_use=intended_use,
         drug_type=drug_type,
         sort=sort,
+        exact_literal=exact_literal,
         confirm_normalized=confirm_normalized,
         limit=limit,
         offset=offset,

@@ -581,15 +581,62 @@ window.CDSCOApp = (() => {
     const quick = document.getElementById("globalQuickSearch");
     const globalAc = document.getElementById("globalAcList");
     let globalAcTimer = null;
+    let globalAcItems = [];
+    let globalAcIdx = -1;
+
+    const closeGlobalAc = () => {
+      globalAc.classList.add("hidden");
+      globalAcItems = [];
+      globalAcIdx = -1;
+    };
+
+    const highlightGlobalAc = (idx) => {
+      globalAcIdx = idx;
+      globalAc.querySelectorAll(".ac-item").forEach((el, i) => {
+        el.classList.toggle("active", i === globalAcIdx);
+      });
+    };
 
     const triggerGlobalSearch = () => {
       const val = quick.value.trim();
-      globalAc.classList.add("hidden");
-      navigate("search", { query: val });
+      closeGlobalAc();
+      navigate("search", { query: val, tab: "drugs" });
+    };
+
+    const selectGlobalAcItem = (item) => {
+      closeGlobalAc();
+      if (!item) return;
+      if (item.drug_uid) {
+        quick.value = item.label || "";
+        openDrugMonograph(item.drug_uid);
+        return;
+      }
+      quick.value = item.label || "";
+      navigate("search", {
+        query: item.label || "",
+        mode: item.type === "manufacturer" ? "manufacturer" : "auto",
+        tab: "drugs",
+      });
     };
 
     quick.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") triggerGlobalSearch();
+      const isOpen = !globalAc.classList.contains("hidden") && globalAcItems.length > 0;
+      if (e.key === "ArrowDown" && isOpen) {
+        e.preventDefault();
+        highlightGlobalAc((globalAcIdx + 1) % globalAcItems.length);
+      } else if (e.key === "ArrowUp" && isOpen) {
+        e.preventDefault();
+        highlightGlobalAc((globalAcIdx - 1 + globalAcItems.length) % globalAcItems.length);
+      } else if (e.key === "Escape") {
+        closeGlobalAc();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (isOpen && globalAcIdx >= 0 && globalAcItems[globalAcIdx]) {
+          selectGlobalAcItem(globalAcItems[globalAcIdx]);
+        } else {
+          triggerGlobalSearch();
+        }
+      }
     });
 
     // Keyboard shortcut `/` focuses global search (standard app craft)
@@ -600,7 +647,7 @@ window.CDSCOApp = (() => {
       }
       if (e.key === "Escape") {
         document.getElementById("decisionModalBackdrop").classList.add("hidden");
-        globalAc.classList.add("hidden");
+        closeGlobalAc();
       }
     });
 
@@ -608,40 +655,41 @@ window.CDSCOApp = (() => {
       clearTimeout(globalAcTimer);
       const val = quick.value.trim();
       if (val.length < 2) {
-        globalAc.classList.add("hidden");
+        closeGlobalAc();
         return;
       }
       globalAcTimer = setTimeout(async () => {
         try {
           const res = await CDSCOApi.autocomplete(val, "all");
-          if (!res.suggestions.length) {
-            globalAc.classList.add("hidden");
+          globalAcItems = (res.suggestions || []).slice(0, 10);
+          globalAcIdx = -1;
+          if (!globalAcItems.length) {
+            closeGlobalAc();
             return;
           }
-          globalAc.innerHTML = res.suggestions
-            .slice(0, 8)
+          globalAc.innerHTML = globalAcItems
             .map(
-              (s) => `
-              <div class="ac-item" data-val="${esc(s.label)}" title="${esc(s.label)}">
-                <span class="ac-label">${esc(s.label)}</span>
-                <span class="ac-type">${esc(s.type)}</span>
+              (s, i) => `
+              <div class="ac-item ${s.is_secondary ? "ac-secondary" : ""}" data-gac-idx="${i}" title="${esc(s.label)}">
+                <span class="ac-label">${s.is_secondary ? "&#8627; " : ""}${esc(s.label)}</span>
+                <span class="ac-type">${esc(s.detail || s.type)}</span>
               </div>`
             )
             .join("");
           globalAc.classList.remove("hidden");
           globalAc.querySelectorAll(".ac-item").forEach((el) => {
-            el.addEventListener("click", () => {
-              quick.value = el.getAttribute("data-val");
-              triggerGlobalSearch();
+            el.addEventListener("mousedown", (e) => {
+              e.preventDefault();
+              selectGlobalAcItem(globalAcItems[Number(el.getAttribute("data-gac-idx"))]);
             });
           });
         } catch (_) {
-          globalAc.classList.add("hidden");
+          closeGlobalAc();
         }
-      }, 180);
+      }, 160);
     });
     document.addEventListener("click", (e) => {
-      if (!globalAc.contains(e.target) && e.target !== quick) globalAc.classList.add("hidden");
+      if (!globalAc.contains(e.target) && e.target !== quick) closeGlobalAc();
     });
 
     initFloatingChatbot();

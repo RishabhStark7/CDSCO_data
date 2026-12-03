@@ -25,7 +25,7 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from backend.drug_intelligence.canonicalizer import extract_formulation_details
+from backend.drug_intelligence.canonicalizer import extract_formulation_details, parse_pharmaceutical_entity
 from backend.drug_intelligence.status_aggregator import aggregate_drug_regulatory_status
 from backend.search.approval_intelligence import evaluate_decision_approval_signal
 from backend.search.restriction_intelligence import evaluate_decision_restriction_signal
@@ -68,7 +68,7 @@ def _intended_use_matches(cat: str | None, filter_val: str | None) -> bool:
 
 
 def resolve_drug_row(conn: sqlite3.Connection, drug_identifier: str | int) -> dict[str, Any] | None:
-    """Look up a canonical drug row by integer id or stable_uid (CDSCO-DRUG-...)."""
+    """Look up a canonical drug row by integer id, stable_uid (CDSCO-DRUG-...), or v3 drug_id_redirects."""
     sval = str(drug_identifier).strip()
     if not sval:
         return None
@@ -77,6 +77,23 @@ def resolve_drug_row(conn: sqlite3.Connection, drug_identifier: str | int) -> di
         row = conn.execute("SELECT * FROM drugs WHERE id = ?", (int(sval),)).fetchone()
     if row is None:
         row = conn.execute("SELECT * FROM drugs WHERE UPPER(stable_uid) = UPPER(?)", (sval,)).fetchone()
+        # If matched a legacy/retired stable_uid with 0 active records, follow redirect if present
+        if row is not None and int(row["total_records"] or 0) == 0:
+            redir = conn.execute(
+                "SELECT target_drug_id FROM drug_id_redirects WHERE UPPER(old_stable_uid) = UPPER(?)",
+                (sval,),
+            ).fetchone()
+            if redir:
+                target = conn.execute("SELECT * FROM drugs WHERE id = ?", (int(redir["target_drug_id"]),)).fetchone()
+                if target:
+                    row = target
+    if row is None:
+        redir = conn.execute(
+            "SELECT target_drug_id FROM drug_id_redirects WHERE UPPER(old_stable_uid) = UPPER(?)",
+            (sval,),
+        ).fetchone()
+        if redir:
+            row = conn.execute("SELECT * FROM drugs WHERE id = ?", (int(redir["target_drug_id"]),)).fetchone()
     if row is None:
         row = conn.execute("SELECT * FROM drugs WHERE LOWER(normalized_key) = LOWER(?)", (sval,)).fetchone()
     return dict(row) if row else None
@@ -327,6 +344,14 @@ def get_drug_monograph(
             salt_forms.append(a["alias_name"])
         elif a["alias_type"] in ("synonym", "brand", "spelling") and a["alias_name"] not in synonyms:
             synonyms.append(a["alias_name"])
+    # Also harvest salt forms observed directly in published source name variants (e.g. Tartrate, Hemitartrate)
+    seen_salts = {s.lower() for s in salt_forms}
+    for pname in published_names:
+        parsed_ent = parse_pharmaceutical_entity(pname)
+        for sf in parsed_ent.get("salt_forms") or []:
+            if sf.lower() not in seen_salts:
+                salt_forms.append(sf)
+                seen_salts.add(sf.lower())
 
     # Section C: Approved Formulations & Indications
     approved_formulations: list[dict[str, Any]] = []

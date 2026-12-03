@@ -19,6 +19,7 @@ from backend.drug_intelligence.canonicalizer import (
     CanonicalIngredientResolver,
     extract_formulation_details,
 )
+from backend.drug_intelligence.entity_cleanup import classify_manufacturer_string
 from backend.drug_intelligence.intended_use import classify_decision_intended_use
 
 
@@ -140,6 +141,9 @@ class RegulatoryRepository:
         if not raw_name or not raw_name.strip():
             return None
         canon = (canonical_name or raw_name).strip()
+        ent_status, ent_reason = classify_manufacturer_string(canon)
+        if ent_status != "valid":
+            return None
         ckey = norm_key(canon)
         rkey = norm_key(raw_name)
 

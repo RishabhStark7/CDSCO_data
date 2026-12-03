@@ -589,7 +589,7 @@ def list_manufacturers(
 ):
     db = request.app.state.db
     with db.read_connection() as conn:
-        clauses: list[str] = []
+        clauses: list[str] = ["COALESCE(m.entity_status, 'valid') = 'valid'"]
         params: list[Any] = []
         if q.strip():
             clauses.append("LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'")

@@ -1599,3 +1599,51 @@ details.soft-fold[open] > summary::after { content: "−"; }
     grid-template-columns: 1fr;
   }
 }
+
+
+/* =========================================================================
+   V3 Intelligent Search — Fuzzy Banner, Did You Mean, Keyboard Autocomplete
+   ========================================================================= */
+
+.ac-item.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ac-item.ac-secondary {
+  padding-left: 24px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.fuzzy-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--r-control);
+  background: var(--bg-card);
+  border: 1px solid var(--hairline-strong);
+  border-left: 3px solid var(--accent);
+  font-size: 13px;
+}
+
+.dym-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--r-control);
+  background: var(--bg-raised);
+  border: 1px solid var(--hairline);
+}
+
+mark.hl-match {
+  background: rgba(201, 42, 56, 0.14);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 3px;
+}
