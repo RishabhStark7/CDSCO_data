@@ -220,6 +220,26 @@ window.DrugMonographView = (() => {
               : ""
           }
 
+          ${
+            (id.component_roles || []).some((c) => c.component_role !== "ACTIVE_INGREDIENT" || c.role_review_required)
+              ? `<div class="notice-well" style="margin-top:10px;padding:10px 14px;">
+                  <div class="field-label" style="margin-bottom:4px;">Formulation component roles</div>
+                  <div class="row-wrap" style="gap:6px;flex-wrap:wrap;">
+                    ${(id.component_roles || [])
+                      .map(
+                        (c) => `<span class="status-tag ${c.role_review_required ? "warn" : c.component_role === "ACTIVE_INGREDIENT" ? "positive" : ""}" title="${esc(c.role_evidence || "")}">${esc(c.component_name)} · ${esc(String(c.component_role).replace(/_/g, " ").toLowerCase())}${c.role_review_required ? " · review" : ""}</span>`
+                      )
+                      .join("")}
+                  </div>
+                  ${
+                    id.active_composition_signature && id.active_composition_signature !== id.published_formulation_signature
+                      ? `<div class="text-xs secondary" style="margin-top:6px;">Active composition: <span class="mono">${esc(id.active_composition_signature)}</span> · Published formulation: <span class="mono">${esc(id.published_formulation_signature)}</span></div>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+
           <div class="badge-strip" style="margin-top:12px;">
             ${(ov.badges || []).map(statusBadgeHtml).join("") || `<span class="status-tag">Indexed</span>`}
           </div>

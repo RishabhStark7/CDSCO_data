@@ -737,7 +737,7 @@ def list_regulatory_restrictions(
     category: str = Query("all", description="all|banned_sale|restricted_use|schedule_control|adr_safety|committee_prohibition"),
     drug_type: str = Query("all", description="all|single_salt|fdc"),
     q: str = Query(""),
-    intended_use: str = Query("all", description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
+    intended_use: str | None = Query("all", description="all|HUMAN|VETERINARY|HUMAN_AND_VETERINARY|UNSPECIFIED"),
     sort: str = Query("newest"),
     limit: int = Query(500, ge=1, le=2000),
 ):
@@ -751,3 +751,262 @@ def list_regulatory_restrictions(
         sort=sort,
         limit=limit,
     )
+
+
+@router.get("/data-quality")
+def get_data_quality_dashboard(request: Request):
+    """Live database-derived V4 Data Quality, Extraction Audit, Identity & Source Coverage dashboard (Section 18).
+
+    All metrics are queried directly from SQLite — zero hardcoded or placeholder counts.
+    """
+    from pathlib import Path
+    from backend.config import APP_VERSION, PARSER_VERSION
+    from backend.drug_intelligence.dictionary import DICTIONARY_VERSION
+
+    db = request.app.state.db
+    with db.read_connection() as conn:
+        # 1. Archive & PDF Audit Coverage
+        total_docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        extracted_docs = conn.execute("SELECT COUNT(*) FROM documents WHERE processing_status = 'extracted'").fetchone()[0]
+        failed_docs = conn.execute("SELECT COUNT(*) FROM documents WHERE processing_status = 'failed'").fetchone()[0]
+        scanned_docs = conn.execute("SELECT COUNT(*) FROM documents WHERE is_scanned = 1").fetchone()[0]
+        local_pdf_paths = [
+            r[0] for r in conn.execute("SELECT local_pdf_path FROM documents WHERE local_pdf_path IS NOT NULL AND local_pdf_path != ''").fetchall()
+        ]
+        local_pdfs_present = sum(1 for p in local_pdf_paths if Path(p).exists())
+
+        audit_row = conn.execute(
+            """
+            SELECT COUNT(*) AS total_logged,
+                   SUM(CASE WHEN audit_status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                   SUM(CASE WHEN audit_status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN audit_status = 'skipped_no_pdf' THEN 1 ELSE 0 END) AS skipped_no_pdf,
+                   COALESCE(SUM(proposals_reconstructed), 0) AS proposals_reconstructed,
+                   COALESCE(SUM(drug_names_recovered), 0) AS drug_names_recovered,
+                   COALESCE(SUM(manufacturers_recovered), 0) AS manufacturers_recovered,
+                   COALESCE(SUM(recommendations_repaired), 0) AS recommendations_repaired,
+                   COALESCE(SUM(ocr_pages_count), 0) AS ocr_pages_count
+            FROM v4_document_audit_log
+            """
+        ).fetchone()
+        latest_run = conn.execute(
+            "SELECT run_uid, status, started_at, completed_at, documents_total, documents_audited FROM v4_audit_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+        # Source coverage by committee/source category
+        source_rows = conn.execute(
+            """
+            SELECT COALESCE(c.code, 'OTHER') AS code,
+                   COALESCE(c.name, 'Other') AS name,
+                   COUNT(DISTINCT doc.id) AS documents,
+                   SUM(CASE WHEN doc.processing_status = 'extracted' THEN 1 ELSE 0 END) AS extracted_documents,
+                   (SELECT COUNT(*) FROM decisions d2
+                    WHERE d2.committee_id = c.id
+                      AND COALESCE(d2.record_validity, 'genuine_decision') = 'genuine_decision') AS genuine_decisions,
+                   MIN(doc.meeting_date) AS earliest_date,
+                   MAX(doc.meeting_date) AS latest_date
+            FROM committees c
+            LEFT JOIN documents doc ON doc.committee_id = c.id
+            GROUP BY c.id
+            HAVING documents > 0
+            ORDER BY documents DESC
+            """
+        ).fetchall()
+
+        # 2. Extraction Quality & Record Validity
+        total_decisions = conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+        validity_map = {
+            (r[0] or "genuine_decision"): int(r[1])
+            for r in conn.execute("SELECT COALESCE(record_validity, 'genuine_decision'), COUNT(*) FROM decisions GROUP BY COALESCE(record_validity, 'genuine_decision')").fetchall()
+        }
+        mapping_map = {
+            (r[0] or "unmapped"): int(r[1])
+            for r in conn.execute("SELECT COALESCE(mapping_status, 'unmapped'), COUNT(*) FROM decisions GROUP BY COALESCE(mapping_status, 'unmapped')").fetchall()
+        }
+        recovery_map = {
+            (r[0] or "none"): int(r[1])
+            for r in conn.execute("SELECT COALESCE(recovery_classification, 'none'), COUNT(*) FROM decisions GROUP BY COALESCE(recovery_classification, 'none')").fetchall()
+        }
+        missing_drug_genuine = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' AND (drug_name IS NULL OR TRIM(drug_name) = '')"
+        ).fetchone()[0]
+        missing_drug_all = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE drug_name IS NULL OR TRIM(drug_name) = ''"
+        ).fetchone()[0]
+        missing_mfr_genuine = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' AND (manufacturer_name IS NULL OR TRIM(manufacturer_name) = '')"
+        ).fetchone()[0]
+        with_valid_mfr_genuine = conn.execute(
+            "SELECT COUNT(*) FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' AND manufacturer_id IS NOT NULL"
+        ).fetchone()[0]
+
+        # 3. Canonical Drug Identity & Manufacturer Quality
+        active_drugs = conn.execute("SELECT COUNT(*) FROM drugs WHERE stable_uid IS NOT NULL AND COALESCE(total_records, 0) > 0").fetchone()[0]
+        active_single = conn.execute("SELECT COUNT(*) FROM drugs WHERE stable_uid IS NOT NULL AND COALESCE(total_records, 0) > 0 AND is_fdc = 0").fetchone()[0]
+        active_fdc = conn.execute("SELECT COUNT(*) FROM drugs WHERE stable_uid IS NOT NULL AND COALESCE(total_records, 0) > 0 AND is_fdc = 1").fetchone()[0]
+        ambiguous_drugs = conn.execute("SELECT COUNT(*) FROM drugs WHERE stable_uid IS NOT NULL AND COALESCE(total_records, 0) > 0 AND is_ambiguous_mapping = 1").fetchone()[0]
+        total_redirects = conn.execute("SELECT COUNT(*) FROM drug_id_redirects").fetchone()[0]
+
+        mfr_total = conn.execute("SELECT COUNT(*) FROM manufacturers").fetchone()[0]
+        mfr_valid = conn.execute("SELECT COUNT(*) FROM manufacturers WHERE COALESCE(entity_status, 'valid') = 'valid'").fetchone()[0]
+        mfr_invalid = conn.execute("SELECT COUNT(*) FROM manufacturers WHERE COALESCE(entity_status, 'valid') != 'valid'").fetchone()[0]
+
+        # 4. Component Roles
+        comp_roles = {
+            r[0]: int(r[1])
+            for r in conn.execute("SELECT component_role, COUNT(*) FROM decision_components GROUP BY component_role ORDER BY COUNT(*) DESC").fetchall()
+        }
+        unresolved_comp_roles = conn.execute("SELECT COUNT(*) FROM decision_components WHERE role_review_required = 1").fetchone()[0]
+
+        # 5. Intended Use & Regulatory Scope
+        intended_use_map = {
+            (r[0] or "UNSPECIFIED"): int(r[1])
+            for r in conn.execute(
+                "SELECT COALESCE(intended_use_category, 'UNSPECIFIED'), COUNT(*) FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' GROUP BY COALESCE(intended_use_category, 'UNSPECIFIED')"
+            ).fetchall()
+        }
+        scope_map = {
+            (r[0] or "Other"): int(r[1])
+            for r in conn.execute(
+                "SELECT COALESCE(regulatory_scope_type, 'Other'), COUNT(*) FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' GROUP BY COALESCE(regulatory_scope_type, 'Other') ORDER BY COUNT(*) DESC"
+            ).fetchall()
+        }
+
+        # 6. Review Queue & Audit Trail
+        rq_pending_cats = {
+            (r[0] or "general_review"): int(r[1])
+            for r in conn.execute("SELECT COALESCE(review_category, 'general_review'), COUNT(*) FROM review_queue WHERE status = 'pending' GROUP BY COALESCE(review_category, 'general_review') ORDER BY COUNT(*) DESC").fetchall()
+        }
+        rq_pending_total = sum(rq_pending_cats.values())
+        rq_resolved_total = conn.execute("SELECT COUNT(*) FROM review_queue WHERE status != 'pending'").fetchone()[0]
+        corrections_total = conn.execute("SELECT COUNT(*) FROM decision_corrections").fetchone()[0]
+        provenance_total = conn.execute("SELECT COUNT(*) FROM field_provenance").fetchone()[0]
+
+    genuine_total = validity_map.get("genuine_decision", 0)
+    mapped_genuine = mapping_map.get("mapped", 0)
+    mapped_pct = round((mapped_genuine / genuine_total) * 100.0, 1) if genuine_total else 0.0
+    audit_completed = int(audit_row["completed"] or 0) if audit_row else 0
+    audit_pct = round((audit_completed / total_docs) * 100.0, 1) if total_docs else 0.0
+
+    return {
+        "versions": {
+            "app_version": APP_VERSION,
+            "schema_version": "4.0.0",
+            "parser_version": PARSER_VERSION,
+            "dictionary_version": DICTIONARY_VERSION,
+        },
+        "archive_coverage": {
+            "total_documents": int(total_docs),
+            "extracted_documents": int(extracted_docs),
+            "failed_documents": int(failed_docs),
+            "local_pdfs_present": int(local_pdfs_present),
+            "scanned_documents": int(scanned_docs),
+            "documents_v4_audited": audit_completed,
+            "audit_coverage_percent": audit_pct,
+            "proposals_reconstructed": int(audit_row["proposals_reconstructed"] or 0) if audit_row else 0,
+            "ocr_pages_processed": int(audit_row["ocr_pages_count"] or 0) if audit_row else 0,
+            "latest_audit_run": dict(latest_run) if latest_run else None,
+            "sources": [dict(r) for r in source_rows],
+        },
+        "extraction_quality": {
+            "total_decision_rows": int(total_decisions),
+            "genuine_decisions": int(genuine_total),
+            "record_validity_breakdown": validity_map,
+            "recovery_classification_breakdown": recovery_map,
+            "missing_drug_name_genuine": int(missing_drug_genuine),
+            "missing_drug_name_all_rows": int(missing_drug_all),
+            "v4_drug_names_recovered": int(audit_row["drug_names_recovered"] or 0) if audit_row else 0,
+            "v4_manufacturers_recovered": int(audit_row["manufacturers_recovered"] or 0) if audit_row else 0,
+            "v4_recommendations_repaired": int(audit_row["recommendations_repaired"] or 0) if audit_row else 0,
+            "genuine_with_valid_manufacturer": int(with_valid_mfr_genuine),
+            "genuine_missing_manufacturer": int(missing_mfr_genuine),
+            "corrections_logged": int(corrections_total),
+            "provenance_entries": int(provenance_total),
+        },
+        "canonical_identity": {
+            "active_canonical_drugs": int(active_drugs),
+            "single_ingredient_drugs": int(active_single),
+            "fdc_drugs": int(active_fdc),
+            "ambiguous_drugs": int(ambiguous_drugs),
+            "canonical_redirects": int(total_redirects),
+            "mapping_status_breakdown": mapping_map,
+            "cleanly_mapped_percent_of_genuine": mapped_pct,
+            "manufacturers_total": int(mfr_total),
+            "manufacturers_valid": int(mfr_valid),
+            "manufacturers_invalid_flagged": int(mfr_invalid),
+        },
+        "component_roles": {
+            "counts_by_role": comp_roles,
+            "unresolved_role_flags": int(unresolved_comp_roles),
+        },
+        "intended_use": intended_use_map,
+        "regulatory_scope": scope_map,
+        "review_queue": {
+            "pending_total": int(rq_pending_total),
+            "resolved_total": int(rq_resolved_total),
+            "pending_by_category": rq_pending_cats,
+        },
+        "known_limitations": [
+            "Absence of a drug in this local archive does not prove non-approval or prohibition in India.",
+            "Historical state licensing authority approvals, pre-digitization approvals, and Sugam/Drugs@CDSCO entries not published in scraped PDF lists are outside archive scope.",
+            "Scanned or image-only legacy PDFs without clean digital text require OCR or manual source PDF inspection.",
+            "Substances with context-dependent roles (such as EDTA in Ceftriaxone + Sulbactam + EDTA) remain flagged for human review where the CDSCO source PDF omits explicit role designation.",
+        ],
+    }
+
+
+@router.get("/data-quality/drilldown")
+def get_data_quality_drilldown(
+    request: Request,
+    metric: str = Query("unresolved", description="unresolved|ambiguous|unresolved_component_role|recovered_v4|header_artifact|duplicate_extraction|continuation_row|veterinary|missing_manufacturer"),
+    limit: int = Query(100, ge=1, le=300),
+):
+    """Clickable drilldown records for any V4 Data Quality & Coverage metric."""
+    db = request.app.state.db
+    with db.read_connection() as conn:
+        if metric == "unresolved_component_role":
+            rows = conn.execute(
+                """
+                SELECT d.id AS decision_id, d.document_id, d.drug_name, d.manufacturer_name,
+                       d.committee_name, d.meeting_date, d.source_page_number,
+                       d.original_pdf_url, d.record_validity, d.mapping_status,
+                       cd.stable_uid AS canonical_drug_uid,
+                       dc.canonical_component_name || ' (' || dc.component_role || ' · ' || dc.role_confidence || '): ' || COALESCE(dc.role_evidence, '') AS detail_note
+                FROM decision_components dc
+                JOIN decisions d ON d.id = dc.decision_id
+                LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
+                WHERE dc.role_review_required = 1
+                ORDER BY d.meeting_date DESC, d.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return {"metric": metric, "total": len(rows), "records": [dict(r) for r in rows]}
+
+        where_map = {
+            "unresolved": "d.record_validity = 'unresolved_fragment'",
+            "ambiguous": "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision' AND d.mapping_status = 'ambiguous'",
+            "recovered_v4": "d.recovery_classification = 'recovered_from_v4_layout_pdf'",
+            "header_artifact": "d.record_validity IN ('header_artifact', 'empty_placeholder', 'attendance_statement')",
+            "duplicate_extraction": "d.record_validity = 'duplicate_extraction'",
+            "continuation_row": "d.record_validity = 'continuation_row'",
+            "veterinary": "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision' AND d.intended_use_category IN ('VETERINARY', 'HUMAN_AND_VETERINARY')",
+            "missing_manufacturer": "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision' AND d.manufacturer_id IS NULL",
+        }
+        where_sql = where_map.get(metric, where_map["unresolved"])
+        rows = conn.execute(
+            f"""
+            SELECT d.id AS decision_id, d.document_id, d.drug_name, d.manufacturer_name,
+                   d.committee_name, d.meeting_date, d.source_page_number,
+                   d.original_pdf_url, d.record_validity, d.mapping_status,
+                   d.recovery_classification, d.recovery_reason AS detail_note,
+                   cd.stable_uid AS canonical_drug_uid
+            FROM decisions d
+            LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
+            WHERE {where_sql}
+            ORDER BY CASE WHEN d.meeting_date IS NULL THEN 1 ELSE 0 END, d.meeting_date DESC, d.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return {"metric": metric, "total": len(rows), "records": [dict(r) for r in rows]}

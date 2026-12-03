@@ -79,6 +79,40 @@ def get_decision_detail(request: Request, decision_id: int):
                 (decision_id,),
             ).fetchall()
         ]
+        try:
+            dec["components"] = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT position, raw_component_name, canonical_component_name, normalized_key,
+                           component_role, role_confidence, role_evidence, role_review_required,
+                           observed_salt, strength_text
+                    FROM decision_components
+                    WHERE decision_id = ?
+                    ORDER BY position ASC
+                    """,
+                    (decision_id,),
+                ).fetchall()
+            ]
+        except Exception:
+            dec["components"] = []
+        try:
+            dec["provenance"] = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT field_name, extracted_value, source_excerpt, source_page_number,
+                           printed_page_number, extraction_method, parser_version, confidence,
+                           verification_status, updated_at
+                    FROM field_provenance
+                    WHERE decision_id = ?
+                    ORDER BY field_name ASC
+                    """,
+                    (decision_id,),
+                ).fetchall()
+            ]
+        except Exception:
+            dec["provenance"] = []
         dec["approval_signal"] = evaluate_decision_approval_signal(dec)
         return dec
 
@@ -207,37 +241,126 @@ def regulatory_timeline(
     }
 
 
+class ReviewResolutionPayload(BaseModel):
+    action: str = Field(..., description="confirm|correct|reject|unresolved")
+    reviewer_notes: str = Field("")
+    corrected_field: str | None = Field(None)
+    corrected_value: str | None = Field(None)
+    reviewer: str = Field("local_reviewer")
+
+
 @router.get("/review-queue")
 def list_review_queue(
     request: Request,
-    status: str = Query("pending", description="pending|approved|corrected|dismissed|all"),
+    status: str = Query("pending", description="pending|approved|corrected|dismissed|unresolved|all"),
+    category: str = Query("all", description="Optional V4 review_category filter"),
     limit: int = Query(100, ge=1, le=300),
 ):
     db = request.app.state.db
     with db.read_connection() as conn:
-        where = "" if status == "all" else "WHERE rq.status = ?"
-        params = [] if status == "all" else [status]
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status != "all":
+            clauses.append("rq.status = ?")
+            params.append(status)
+        if category and category != "all":
+            clauses.append("COALESCE(rq.review_category, 'general_review') = ?")
+            params.append(category)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
             f"""
             SELECT rq.*, d.drug_name, d.manufacturer_name, d.committee_name,
                    d.meeting_date, d.decision_classification, d.extraction_confidence,
-                   d.confidence_score, d.original_pdf_url, d.source_page_number,
-                   d.recommendation_summary
+                   d.confidence_score, d.original_pdf_url, d.source_page_number AS dec_page_number,
+                   d.recommendation_summary, d.document_id,
+                   cd.stable_uid AS canonical_drug_uid
             FROM review_queue rq
             JOIN decisions d ON d.id = rq.decision_id
+            LEFT JOIN drugs cd ON cd.id = COALESCE(d.canonical_drug_id, d.drug_id)
             {where}
-            ORDER BY CASE rq.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+            ORDER BY CASE WHEN CAST(rq.priority AS TEXT) IN ('1', 'high') THEN 0
+                          WHEN CAST(rq.priority AS TEXT) IN ('2', 'medium') THEN 1
+                          ELSE 2 END,
                      rq.created_at DESC
             LIMIT ?
             """,
             [*params, limit],
         ).fetchall()
+        cat_counts = {
+            (r[0] or "general_review"): int(r[1])
+            for r in conn.execute(
+                "SELECT COALESCE(review_category, 'general_review'), COUNT(*) FROM review_queue WHERE status = 'pending' GROUP BY COALESCE(review_category, 'general_review')"
+            ).fetchall()
+        }
         items = []
         for r in rows:
             item = dict(r)
+            if not item.get("source_page_number") and item.get("dec_page_number"):
+                item["source_page_number"] = item["dec_page_number"]
             try:
                 item["flags"] = json.loads(item["flags_json"]) if item.get("flags_json") else []
             except Exception:
                 item["flags"] = []
             items.append(item)
-    return {"total": len(items), "items": items}
+    return {"total": len(items), "category_counts": cat_counts, "items": items}
+
+
+@router.post("/review-queue/{item_id}/resolve")
+def resolve_review_queue_item(request: Request, item_id: int, payload: ReviewResolutionPayload):
+    """Structured V4 human reviewer resolution with full audit trail (Section 14)."""
+    action = payload.action.strip().lower()
+    if action not in ("confirm", "correct", "reject", "unresolved"):
+        raise HTTPException(status_code=400, detail="Action must be one of: confirm, correct, reject, unresolved")
+
+    status_map = {
+        "confirm": "approved",
+        "correct": "corrected",
+        "reject": "dismissed",
+        "unresolved": "unresolved",
+    }
+    new_status = status_map[action]
+    allowed_fields = {
+        "drug_name",
+        "manufacturer_name",
+        "intended_use_category",
+        "regulatory_scope_type",
+        "decision_classification",
+        "verified_regulatory_status",
+    }
+
+    db = request.app.state.db
+    with db.transaction() as conn:
+        rq = conn.execute("SELECT * FROM review_queue WHERE id = ?", (item_id,)).fetchone()
+        if not rq:
+            raise HTTPException(status_code=404, detail="Review queue item not found")
+        dec_id = int(rq["decision_id"])
+
+        if action == "correct" and payload.corrected_field in allowed_fields and payload.corrected_value is not None:
+            old_row = conn.execute(f"SELECT {payload.corrected_field} FROM decisions WHERE id = ?", (dec_id,)).fetchone()
+            old_val = old_row[0] if old_row else None
+            conn.execute(
+                f"UPDATE decisions SET {payload.corrected_field} = ?, verification_status = 'Manually Corrected', updated_at = datetime('now') WHERE id = ?",
+                (payload.corrected_value, dec_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO decision_corrections (decision_id, field_name, original_value, new_value, corrected_by, reason)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (dec_id, payload.corrected_field, str(old_val) if old_val is not None else None, payload.corrected_value, payload.reviewer, payload.reviewer_notes or f"Resolved review queue item #{item_id}"),
+            )
+        elif action == "confirm":
+            conn.execute(
+                "UPDATE decisions SET verification_status = 'Verified', updated_at = datetime('now') WHERE id = ?",
+                (dec_id,),
+            )
+
+        conn.execute(
+            """
+            UPDATE review_queue
+            SET status = ?, reviewer_notes = ?, resolved_at = datetime('now')
+            WHERE id = ?
+            """,
+            (new_status, payload.reviewer_notes, item_id),
+        )
+    return {"status": "ok", "item_id": item_id, "decision_id": dec_id, "new_status": new_status}

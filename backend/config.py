@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 APP_NAME = "CDSCO Regulatory Intelligence Engine"
-APP_VERSION = "1.0.0"
+APP_VERSION = "4.0.0"
+PARSER_VERSION = "4.0.0"
 
 # Project root (code repository, read-only friendly when packaged)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

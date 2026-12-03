@@ -17,6 +17,7 @@ window.CDSCOApp = (() => {
     committees: ["Committees", CommitteesView],
     library: ["PDF library", LibraryView],
     chatbot: ["Assistant", ChatbotView],
+    data_quality: ["Data quality and coverage", DataQualityView],
     updates: ["Sync and settings", UpdatesView],
     settings: ["Sync and settings", UpdatesView],
   };

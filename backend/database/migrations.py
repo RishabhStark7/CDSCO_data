@@ -82,6 +82,44 @@ _DOCUMENTS_V2_COLUMNS: list[tuple[str, str]] = [
     ("intended_use_summary", "TEXT NOT NULL DEFAULT 'UNSPECIFIED'"),
 ]
 
+_DECISIONS_V4_COLUMNS: list[tuple[str, str]] = [
+    ("record_validity", "TEXT NOT NULL DEFAULT 'genuine_decision'"),
+    ("active_composition_signature", "TEXT"),
+    ("exact_chemical_signature", "TEXT"),
+    ("published_formulation_signature", "TEXT"),
+    ("manufacturer_role", "TEXT NOT NULL DEFAULT 'Unspecified'"),
+    ("manufacturer_original_raw", "TEXT"),
+    ("recovery_reason", "TEXT"),
+    ("parser_version", "TEXT"),
+    ("printed_page_number", "TEXT"),
+    ("regulatory_scope_type", "TEXT"),
+]
+
+_DRUGS_V4_COLUMNS: list[tuple[str, str]] = [
+    ("active_composition_signature", "TEXT"),
+    ("exact_chemical_signature", "TEXT"),
+    ("published_formulation_signature", "TEXT"),
+    ("formulation_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("has_unresolved_component_roles", "INTEGER NOT NULL DEFAULT 0"),
+    ("entity_verification_tier", "TEXT NOT NULL DEFAULT 'source_supported'"),
+]
+
+_MANUFACTURERS_V4_COLUMNS: list[tuple[str, str]] = [
+    ("normalized_legal_name", "TEXT"),
+    ("entity_role", "TEXT"),
+    ("address_text", "TEXT"),
+]
+
+_REVIEW_QUEUE_V4_COLUMNS: list[tuple[str, str]] = [
+    ("review_category", "TEXT NOT NULL DEFAULT 'general_review'"),
+    ("existing_value", "TEXT"),
+    ("proposed_value", "TEXT"),
+    ("proposal_reason", "TEXT"),
+    ("source_page_number", "INTEGER"),
+    ("supporting_text", "TEXT"),
+    ("confidence", "REAL DEFAULT 0.5"),
+]
+
 
 def _existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -150,6 +188,125 @@ def ensure_v2_schema(conn: sqlite3.Connection) -> dict[str, list[str]]:
         CREATE INDEX IF NOT EXISTS idx_decisions_parent ON decisions(parent_decision_id);
         CREATE INDEX IF NOT EXISTS idx_documents_intended_use ON documents(intended_use_summary);
         CREATE INDEX IF NOT EXISTS idx_manufacturers_status ON manufacturers(entity_status);
+        """
+    )
+    return added
+
+
+def ensure_v4_schema(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Idempotently add V4 audit, component-role, provenance, scope, and review-queue schema extensions."""
+    added = ensure_v2_schema(conn)
+    added["review_queue"] = []
+
+    for table, specs in (
+        ("decisions", _DECISIONS_V4_COLUMNS),
+        ("drugs", _DRUGS_V4_COLUMNS),
+        ("manufacturers", _MANUFACTURERS_V4_COLUMNS),
+        ("review_queue", _REVIEW_QUEUE_V4_COLUMNS),
+    ):
+        existing = _existing_columns(conn, table)
+        for col_name, col_def in specs:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+                added.setdefault(table, []).append(col_name)
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS v4_document_audit_log (
+            document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+            file_sha256 TEXT,
+            parser_version TEXT NOT NULL,
+            audit_status TEXT NOT NULL DEFAULT 'pending', -- pending, completed, failed, skipped_no_pdf
+            pages_total INTEGER NOT NULL DEFAULT 0,
+            pages_parsed INTEGER NOT NULL DEFAULT 0,
+            proposals_reconstructed INTEGER NOT NULL DEFAULT 0,
+            decisions_audited INTEGER NOT NULL DEFAULT 0,
+            decisions_updated INTEGER NOT NULL DEFAULT 0,
+            drug_names_recovered INTEGER NOT NULL DEFAULT 0,
+            manufacturers_recovered INTEGER NOT NULL DEFAULT 0,
+            recommendations_repaired INTEGER NOT NULL DEFAULT 0,
+            artifacts_flagged INTEGER NOT NULL DEFAULT 0,
+            continuations_linked INTEGER NOT NULL DEFAULT 0,
+            duplicates_flagged INTEGER NOT NULL DEFAULT 0,
+            ocr_pages_count INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            started_at TEXT,
+            completed_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS v4_page_extraction_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page_number INTEGER NOT NULL,
+            extractor_used TEXT NOT NULL,
+            tables_found INTEGER NOT NULL DEFAULT 0,
+            rows_reconstructed INTEGER NOT NULL DEFAULT 0,
+            used_ocr INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(document_id, page_number)
+        );
+
+        CREATE TABLE IF NOT EXISTS decision_components (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            decision_id INTEGER NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 1,
+            raw_component_name TEXT NOT NULL,
+            canonical_component_name TEXT NOT NULL,
+            normalized_key TEXT NOT NULL,
+            ingredient_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL,
+            component_role TEXT NOT NULL DEFAULT 'ACTIVE_INGREDIENT',
+            role_confidence TEXT NOT NULL DEFAULT 'High',
+            role_evidence TEXT,
+            role_review_required INTEGER NOT NULL DEFAULT 0,
+            observed_salt TEXT,
+            strength_text TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(decision_id, position, normalized_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS field_provenance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            decision_id INTEGER NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+            field_name TEXT NOT NULL,
+            extracted_value TEXT,
+            source_excerpt TEXT,
+            document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+            source_page_number INTEGER,
+            printed_page_number TEXT,
+            extraction_method TEXT NOT NULL DEFAULT 'v4_layout_reconstructor',
+            parser_version TEXT NOT NULL DEFAULT '4.0.0',
+            confidence TEXT NOT NULL DEFAULT 'High',
+            verification_status TEXT NOT NULL DEFAULT 'Source Validated',
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(decision_id, field_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS v4_audit_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_uid TEXT NOT NULL UNIQUE,
+            started_at TEXT NOT NULL DEFAULT (datetime('now')),
+            completed_at TEXT,
+            status TEXT NOT NULL DEFAULT 'running',
+            backup_path TEXT,
+            parser_version TEXT NOT NULL DEFAULT '4.0.0',
+            dictionary_version TEXT NOT NULL DEFAULT '4.0.0',
+            documents_total INTEGER NOT NULL DEFAULT 0,
+            documents_audited INTEGER NOT NULL DEFAULT 0,
+            summary_json TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_decisions_record_validity ON decisions(record_validity);
+        CREATE INDEX IF NOT EXISTS idx_decisions_scope_type ON decisions(regulatory_scope_type);
+        CREATE INDEX IF NOT EXISTS idx_decisions_active_sig ON decisions(active_composition_signature);
+        CREATE INDEX IF NOT EXISTS idx_decisions_pub_sig ON decisions(published_formulation_signature);
+        CREATE INDEX IF NOT EXISTS idx_dec_components_dec ON decision_components(decision_id);
+        CREATE INDEX IF NOT EXISTS idx_dec_components_role ON decision_components(component_role);
+        CREATE INDEX IF NOT EXISTS idx_dec_components_key ON decision_components(normalized_key);
+        CREATE INDEX IF NOT EXISTS idx_field_prov_dec ON field_provenance(decision_id);
+        CREATE INDEX IF NOT EXISTS idx_v4_doc_audit_status ON v4_document_audit_log(audit_status);
+        CREATE INDEX IF NOT EXISTS idx_review_queue_cat ON review_queue(review_category, status);
         """
     )
     return added

@@ -209,7 +209,83 @@ def _is_header_row(row: list[str]) -> bool:
 
 
 def _extract_tabular_decisions(parsed: ParsedPDF, meta: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extract decisions from SEC / Technical Committee / Apex / IND / NDAC multi-page tables."""
+    """Extract decisions from SEC / Technical Committee / Apex / IND / NDAC multi-page tables.
+
+    V4: Uses layout-aware PyMuPDF bounding-box table & multi-page proposal reconstruction first
+    (eliminating phantom empty columns and column-shifted drug/firm/recommendation fields),
+    falling back to legacy pdfplumber table parsing only if layout reconstruction yields 0 proposals.
+    """
+    try:
+        from scraper.layout_reconstructor import reconstruct_pdf_proposals
+
+        reconstructed = reconstruct_pdf_proposals(
+            parsed.file_path,
+            enable_ocr=False,
+            allow_pdfplumber_fallback=True,
+        )
+        if reconstructed.proposals:
+            decisions_v4: list[dict[str, Any]] = []
+            for p in reconstructed.proposals:
+                exact_rec = clean_pdf_text(p.raw_rec_cell).strip()
+                proposal_desc = p.proposal_description or collapse_whitespace(p.raw_drug_cell)
+                classification = classify_recommendation(exact_rec, proposal_desc)
+                summary = summarize_recommendation(exact_rec)
+                conditions = extract_conditions(exact_rec)
+                hist_refs = extract_historical_references(exact_rec, meta.get("meeting_date"))
+                proposal_type = infer_proposal_type(p.raw_drug_cell, exact_rec, meta["committee_code"])
+                supporting = extract_supporting_evidence(exact_rec)
+
+                dec: dict[str, Any] = {
+                    "committee_code": meta["committee_code"],
+                    "committee_name": meta["committee_name"],
+                    "subdivision_name": meta.get("subdivision_name"),
+                    "meeting_date": meta.get("meeting_date"),
+                    "publication_date": meta.get("publication_date"),
+                    "meeting_number": meta.get("meeting_number"),
+                    "meeting_title": meta.get("title"),
+                    "agenda_number": p.agenda_number or str(p.proposal_index),
+                    "cdsco_division": p.cdsco_division,
+                    "application_number": p.application_number,
+                    "drug_name": p.drug_name,
+                    "ingredients": p.ingredients,
+                    "fdc_composition": p.fdc_composition,
+                    "is_fdc": p.is_fdc,
+                    "brand_name": p.brand_name,
+                    "manufacturer_name": p.manufacturer_name,
+                    "manufacturer_canonical": p.manufacturer_canonical,
+                    "manufacturer_location": p.manufacturer_location,
+                    "manufacturer_original_raw": p.manufacturer_original_raw,
+                    "manufacturer_role": p.manufacturer_role,
+                    "strength": p.strength,
+                    "dosage_form": p.dosage_form,
+                    "route": p.route,
+                    "proposal_type": proposal_type,
+                    "proposal_description": proposal_desc,
+                    "recommendation_summary": summary,
+                    "exact_recommendation": exact_rec,
+                    "decision_classification": classification,
+                    "conditions": conditions,
+                    "final_regulatory_action": None,
+                    "verified_regulatory_status": DEFAULT_UNVERIFIED_STATUS_TEXT,
+                    "supporting_evidence": supporting,
+                    "historical_references": hist_refs,
+                    "original_pdf_url": meta.get("source_url"),
+                    "source_page_number": p.start_page,
+                    "printed_page_number": p.printed_page_number,
+                    "source_raw_text": (
+                        f"S.No: {p.agenda_number or p.proposal_index}\n"
+                        f"{p.raw_drug_cell}\nFirm: {p.raw_firm_cell}\nRecommendations:\n{exact_rec}"
+                    ),
+                }
+                conf_level, conf_score, flags = score_decision_confidence(dec, used_ocr=p.used_ocr)
+                dec["extraction_confidence"] = conf_level
+                dec["confidence_score"] = conf_score
+                dec["confidence_flags"] = flags
+                decisions_v4.append(dec)
+            return decisions_v4
+    except Exception as exc:
+        logger.warning("V4 layout reconstructor fallback for %s: %s", parsed.file_path, exc)
+
     raw_items: list[dict[str, Any]] = []
     current_division: str | None = None
     active_item: dict[str, Any] | None = None

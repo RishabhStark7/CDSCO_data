@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-SCHEMA_VERSION = "3.0.0"
+SCHEMA_VERSION = "4.0.0"
 
 SCHEMA_SQL = r"""
 PRAGMA foreign_keys = ON;

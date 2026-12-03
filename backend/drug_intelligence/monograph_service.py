@@ -114,8 +114,9 @@ def _fetch_decisions_for_drug(conn: sqlite3.Connection, drug_id: int) -> list[di
         LEFT JOIN documents doc ON doc.id = d.document_id
         LEFT JOIN committees c ON c.id = d.committee_id
         LEFT JOIN manufacturers m ON m.id = d.manufacturer_id
-        WHERE d.canonical_drug_id = ?
-           OR (d.canonical_drug_id IS NULL AND d.drug_id = ?)
+        WHERE (d.canonical_drug_id = ?
+           OR (d.canonical_drug_id IS NULL AND d.drug_id = ?))
+          AND COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'
         ORDER BY CASE WHEN d.meeting_date IS NULL OR d.meeting_date = '' THEN 1 ELSE 0 END,
                  d.meeting_date DESC, d.id DESC
         """,
@@ -648,6 +649,40 @@ def get_drug_monograph(
     # Section I: Related FDCs
     related_fdcs = _find_related_fdcs(conn, drug_row)
 
+    # V4 Formulation-scoped component roles aggregated across genuine decisions
+    component_roles: list[dict[str, Any]] = []
+    if all_decisions:
+        dec_ids_all = [int(d["id"]) for d in all_decisions]
+        ph = ",".join("?" for _ in dec_ids_all)
+        try:
+            comp_rows = conn.execute(
+                f"""
+                SELECT canonical_component_name, normalized_key, component_role,
+                       role_confidence, MAX(role_review_required) AS review_required,
+                       MAX(role_evidence) AS role_evidence, COUNT(DISTINCT decision_id) AS record_count
+                FROM decision_components
+                WHERE decision_id IN ({ph})
+                GROUP BY normalized_key, component_role
+                ORDER BY CASE WHEN component_role = 'ACTIVE_INGREDIENT' THEN 0 ELSE 1 END,
+                         canonical_component_name ASC
+                """,
+                dec_ids_all,
+            ).fetchall()
+            component_roles = [
+                {
+                    "component_name": r["canonical_component_name"],
+                    "normalized_key": r["normalized_key"],
+                    "component_role": r["component_role"],
+                    "role_confidence": r["role_confidence"],
+                    "role_review_required": bool(r["review_required"]),
+                    "role_evidence": r["role_evidence"],
+                    "record_count": int(r["record_count"] or 0),
+                }
+                for r in comp_rows
+            ]
+        except Exception:
+            component_roles = []
+
     ing_count = int(drug_row.get("ingredient_count") or 1)
     is_fdc = bool(drug_row.get("is_fdc")) or ing_count >= 2
     ingredients = [p.strip() for p in (drug_row.get("canonical_name") or "").split("+") if p.strip()]
@@ -658,10 +693,15 @@ def get_drug_monograph(
             "stable_uid": drug_row.get("stable_uid") or f"CDSCO-DRUG-{drug_id:06d}",
             "canonical_name": drug_row.get("canonical_name") or "Unnamed Drug",
             "composition_signature": drug_row.get("composition_signature") or "",
+            "active_composition_signature": drug_row.get("active_composition_signature") or drug_row.get("composition_signature") or "",
+            "exact_chemical_signature": drug_row.get("exact_chemical_signature") or drug_row.get("composition_signature") or "",
+            "published_formulation_signature": drug_row.get("published_formulation_signature") or drug_row.get("composition_signature") or "",
             "is_fdc": is_fdc,
             "drug_type": "FDC" if is_fdc else "Single Ingredient",
             "ingredient_count": ing_count,
             "ingredients": ingredients,
+            "component_roles": component_roles,
+            "has_unresolved_component_roles": any(c["role_review_required"] for c in component_roles) or bool(drug_row.get("has_unresolved_component_roles")),
             "synonyms": synonyms,
             "salt_forms": salt_forms,
             "published_names": published_names,

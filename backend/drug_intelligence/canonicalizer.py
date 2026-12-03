@@ -1,7 +1,8 @@
-"""Canonical Drug Entity Resolution & Structured Pharmaceutical Entity Parser (V3).
+"""Canonical Drug Entity Resolution & Structured Pharmaceutical Entity Parser (V4).
 
 Hierarchy implemented:
     Canonical parent molecule or composition (CDSCO-DRUG-...)
+        -> Formulation-scoped component role (ACTIVE_INGREDIENT, EXCIPIENT, ADJUVANT, CHELATING_AGENT, etc.)
         -> Chemical salt / hydrate / ester form (preserved verbatim)
         -> Formulation / Strength / Concentration / Ratio / Dosage form / Route / Release
         -> Individual regulatory decision record (original wording never overwritten)
@@ -12,6 +13,8 @@ Rules:
 - Order-independent FDC identity (Ceftriaxone + Sulbactam == Sulbactam + Ceftriaxone).
 - Never include dosage forms, routes, strengths, concentrations (w/v, w v), or regulatory
   descriptors inside canonical active ingredient names unless genuinely part of chemical identity.
+- Preserve three distinct signatures: active_composition_signature, exact_chemical_signature,
+  and published_formulation_signature.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.drug_intelligence.component_roles import analyze_composition_components
 from backend.search.normalizer import norm_text
 
 # Guard inorganic / element bases so salt stripping never corrupts Sodium Chloride,
@@ -250,12 +254,23 @@ _BUILTIN_SYNONYMS: dict[str, str] = {
     "tadalafil": "Tadalafil",
     "sildenafil": "Sildenafil",
     "toceranib": "Toceranib",
+    "glycopyrrolate": "Glycopyrronium",
+    "glycopyrronium": "Glycopyrronium",
+    "glimipiride": "Glimepiride",
+    "glimepiride": "Glimepiride",
+    "sodium feredetate": "Sodium-Iron Edetate",
+    "sodium iron edetate": "Sodium-Iron Edetate",
+    "sodium-iron edetate": "Sodium-Iron Edetate",
+    "nafithromycin": "Nafithromycin",
+    "vonoprazan": "Vonoprazan",
+    "durvalumab": "Durvalumab",
+    "medi4736": "Durvalumab",
 }
 
-# Purely administrative / policy / meeting-title records (NOT drug products)
+# Purely administrative / policy / meeting-title / header-artifact records (NOT drug products)
 _NON_DRUG_POLICY_PATTERNS = [
     re.compile(r"^\s*\(?\s*additional\s+agenda", re.I),
-    re.compile(r"^\s*consideration\s+of\s+(?:the\s+)?(?:proposal|report|matter|request|representation|draft|issue|agenda|minutes|recommendation|amendment)", re.I),
+    re.compile(r"^\s*(?:re-?)?(?:consideration|deliberation|redeliberation)\s+(?:of|on)\s+(?:the\s+)?(?:proposal|report|matter|request|representation|draft|issue|agenda|minutes|recommendation|amendment|rule|schedule)", re.I),
     re.compile(r"^\s*(?:draft\s+)?(?:notification|amendment|rules?)\s+(?:for|to|regarding|under)\b", re.I),
     re.compile(r"^\s*(?:minutes|action\s+taken\s+report|confirmation\s+of\s+minutes|review\s+of\s+minutes)\b", re.I),
     re.compile(r"^\s*(?:proposal|representation|matter|issue)\s+(?:for|regarding|to|on)\s+(?:amendment|notification|inclusion|deletion|revision|constitution|framing|guideline|schedule|rule)", re.I),
@@ -265,6 +280,15 @@ _NON_DRUG_POLICY_PATTERNS = [
     re.compile(r"^\s*\d+(?:st|nd|rd|th)\s+(?:dcc|dtab|sec|ndac|ind|cbbtdec|apex|technical)\b.*(?:held\s+on|meeting|minutes)", re.I),
     re.compile(r"^\s*(?:minutes\s+of\s+the\s+|recommendations?\s+of\s+(?:the\s+)?)(?:sec|dtab|dcc|ndac|ind|cbbtdec|apex|technical)\b", re.I),
     re.compile(r"^\s*a\s+the\s+drugs\s+(?:&|and|\+)\s+cosmetics\s+rules", re.I),
+    # V4 audited extraction/header/division artifacts
+    re.compile(r"^\s*details\s+(?:of\s+)?(?:the\s+)?proposal\b", re.I),
+    re.compile(r"^\s*annexure\b.*(?:committee|report|list|minutes|table)", re.I),
+    re.compile(r"^\s*(?:global\s+clinical\s+trials?|gct|ind|fdc|snd|biological|new\s+drugs?|veterinary|medical\s+device)\s+(?:division|section|cell|proposal)\s*$", re.I),
+    re.compile(r"^\s*(?:s\.?\s*no\.?\s*)?(?:file\s+name\s*&\s*drug\s+name|drug\s+name\s*,?\s*strength|firm\s+name|recommendations?)\s*$", re.I),
+    re.compile(r"^\s*biometric\s+authentication\b", re.I),
+    re.compile(r"^\s*(?:general\s+agenda|miscellaneous\s+agenda|any\s+other\s+item|vote\s+of\s+thanks|list\s+of\s+attendees|attendance)\b", re.I),
+    re.compile(r"^\s*(?:the\s+firm\s+did\s+not\s+attend|firm\s+did\s+not\s+attend|no\s+representative\s+attended)\b", re.I),
+    re.compile(r"^\s*(?:nil|n/?a|none|not\s+applicable|\-+)\s*$", re.I),
 ]
 
 # Quoted drug inside a DTAB schedule-change agenda title (e.g. CHANGE IN SCHEDULE OF THE DRUG "ZOLPIDEM TARTRATE")
@@ -297,6 +321,10 @@ _FILE_PREFIX_PATTERNS = [
     re.compile(r"^\s*\(\s*\d{4,6}\s*\)\s*(?:dated\s+[\d./\-]+\s*)?", re.I),
     re.compile(r"^\s*\d{2}\.\d{2}\.\d{4}\s+", re.I),
     re.compile(r"^\s*(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of|bulk\s+drug\s+|new\s+drug\s+|nano\s+carrier\s+entrapped\s+|liposomal\s+|sterile\s+|freeze[\s\-]*dried\s+)", re.I),
+    re.compile(r"^\s*(?:protocol\s+amendment\s*(?:no\.?\s*[\d\.]+)?\s*(?:for|of)?\s*|clinical\s+trial\s+protocol\s*(?:no\.?\s*[a-z0-9\-/]+)?\s*(?:for|of)?\s*)", re.I),
+    re.compile(r"^\s*online\s+submission\s*\([^)]*\)\s*", re.I),
+    re.compile(r"^\s*\[\s*pac\s*\]\s*", re.I),
+    re.compile(r"^\s*type\s*:\s*(?:ma|ct|fdc|snd|nd|imp|bio)\b[\s,\-:]*", re.I),
 ]
 
 # Parenthetical annotations describing regulatory scope / brand / salt / dosage rather than ingredient
@@ -398,6 +426,13 @@ _NOISE_TOKENS = {
     "delayed release", "immediate release", "mouth dissolving", "w v", "w w", "v v",
     "part", "kit", "pouch", "sachet", "vial", "bottle", "pen", "syringe", "strip", "strips",
     "freeze dried", "cultured", "pooled", "human", "adult", "pediatric",
+    "mg ml", "mcg ml", "g ml", "gm ml", "iu ml", "mg", "mcg", "ml", "gm",
+    "details the proposal", "annexure", "annexure the committee report",
+    "global clinical trials division", "global clinical trial proposal",
+    "protocol amendment", "clinical trial protocol", "clinical trial",
+    "bio ct", "form 44", "form 45", "form ct 04", "form ct 05",
+    "firm name", "recommendations", "recommendation", "proposal", "file name",
+    "nil", "none", "n a", "not applicable", "na", "test",
 }
 
 
@@ -599,15 +634,20 @@ def extract_formulation_details(decision: dict[str, Any]) -> dict[str, str | Non
 
 @dataclass
 class CanonicalDrugResolution:
-    """Resolved canonical drug identity for a single regulatory decision."""
+    """Resolved canonical drug identity for a single regulatory decision (V4)."""
 
     is_drug_entity: bool = False
     stable_uid: str | None = None
     canonical_name: str | None = None
     composition_signature: str | None = None
+    active_composition_signature: str | None = None
+    exact_chemical_signature: str | None = None
+    published_formulation_signature: str | None = None
     is_fdc: bool = False
     ingredient_count: int = 0
     canonical_ingredients: list[dict[str, Any]] = field(default_factory=list)
+    components: list[dict[str, Any]] = field(default_factory=list)
+    has_unresolved_component_roles: bool = False
     salt_forms: list[str] = field(default_factory=list)
     published_name: str | None = None
     mapping_status: str = "unmapped"  # mapped | ambiguous | unmapped_non_drug | unmapped_missing_name
@@ -645,9 +685,26 @@ class CanonicalIngredientResolver:
         if not token:
             return "", None
 
-        # Separate concatenated CamelCase salts & digits e.g. FlavoxateHCl, Tablets180mg, I.P.15mg
+        # Separate concatenated CamelCase salts & digits e.g. FlavoxateHCl, Tablets180mg, Tablets120, I.P.15mg
         token = _CONCAT_SALT_RE.sub(r"\1 \2", token)
         token = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|gm|ml|iu|%))", " ", token, flags=re.I)
+        token = re.sub(
+            r"\b(tablets?|capsules?|injections?|infusions?|syrups?|suspensions?|solutions?|gels?|creams?|ointments?|drops?|sprays?)(\d+)\b",
+            r"\1 \2",
+            token,
+            flags=re.I,
+        )
+        # Strip trailing clinical trial / protocol / regulatory workflow noise
+        token = re.sub(
+            r"\b(?:phase[\s\-]*(?:i{1,3}|iv|[1-4])(?:\s*/\s*(?:i{1,3}|iv|[1-4]))?\s+clinical\s+trial(?:\s+protocol)?(?:\s+bio\s+ct)?|"
+            r"clinical\s+trial\s+protocol(?:\s+no\.?\s*[a-z0-9\-/]+)?|"
+            r"protocol\s+amendment(?:\s+no\.?\s*[\d\.]+)?|"
+            r"be\s+study\s+protocol|ba/?be\s+study|pms\s+study|interchangeable\s+study|"
+            r"bio\s+ct\s*[\d\-/]*|ct[\-\s]*0?[456]\b|form\s*(?:44|45|ct[\-\s]*\d+))\b.*$",
+            " ",
+            token,
+            flags=re.I,
+        )
         token = re.sub(r"(?<=\d)\.(?=[A-Za-z])", " ", token)
         token = re.sub(r"(?<=[a-z])\.(?=[a-z]{3,})", " ", token, flags=re.I)
 
@@ -1004,14 +1061,27 @@ class CanonicalIngredientResolver:
         canon_display = " + ".join(it["canonical_name"] for it in sorted_items)
         stable_uid = compute_drug_stable_uid(comp_sig)
 
+        # V4 Formulation-scoped component-role analysis & 3-signature computation
+        ctx_text = f"{raw_drug_name or source_text} {decision.get('proposal_description') or ''} {raw_rec[:500]}"
+        comp_analysis = analyze_composition_components(
+            sorted_items,
+            full_context_text=ctx_text,
+        )
+        comp_dicts = [c.to_dict() for c in comp_analysis.components]
+
         return CanonicalDrugResolution(
             is_drug_entity=True,
             stable_uid=stable_uid,
             canonical_name=canon_display,
             composition_signature=comp_sig,
+            active_composition_signature=comp_analysis.active_composition_signature or comp_sig,
+            exact_chemical_signature=comp_analysis.exact_chemical_signature or comp_sig,
+            published_formulation_signature=comp_analysis.published_formulation_signature or comp_sig,
             is_fdc=ing_count >= 2,
             ingredient_count=ing_count,
             canonical_ingredients=sorted_items,
+            components=comp_dicts,
+            has_unresolved_component_roles=comp_analysis.has_unresolved_roles,
             salt_forms=salt_forms,
             published_name=raw_drug_name or source_text or None,
             mapping_status="ambiguous" if is_ambiguous else "mapped",

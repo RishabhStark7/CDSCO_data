@@ -9,8 +9,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.config import APP_VERSION, PARSER_VERSION
 from backend.database.db import DatabaseManager
 from backend.database.schema import SCHEMA_VERSION
+from backend.drug_intelligence.dictionary import DICTIONARY_VERSION
 
 
 def _sha256_file(path: Path) -> str:
@@ -127,13 +129,28 @@ class DatasetPublisher:
             for d in docs:
                 d.pop("local_pdf_path", None)
 
+            redirects = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT old_stable_uid, target_drug_id, reason FROM drug_id_redirects"
+                ).fetchall()
+            ]
+
         return {
             "schema_version": SCHEMA_VERSION,
+            "app_version": APP_VERSION,
+            "parser_version": PARSER_VERSION,
+            "dictionary_version": DICTIONARY_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "documents": docs,
             "decisions": decisions,
+            "drug_id_redirects": redirects,
             "document_count": len(docs),
             "decision_count": len(decisions),
+            "known_limitations": [
+                "Absence of records in this shared dataset does not establish non-approval or prohibition.",
+                "Covers scraped CDSCO committee minutes, approved new drug lists, and Section 26A/restriction notices.",
+            ],
         }
 
     def build_snapshot_release(
@@ -184,6 +201,9 @@ class DatasetPublisher:
             {
                 "latest_version": version,
                 "schema_version": SCHEMA_VERSION,
+                "app_version": APP_VERSION,
+                "parser_version": PARSER_VERSION,
+                "dictionary_version": DICTIONARY_VERSION,
                 "updated_at": payload["generated_at"],
                 "snapshot": {
                     "version": version,

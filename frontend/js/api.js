@@ -46,7 +46,13 @@ window.CDSCOApi = (() => {
     verifyDecision: (id, payload) =>
       request(`/api/decisions/${id}/verify`, { method: "POST", body: JSON.stringify(payload) }),
     getTimeline: (params) => request(`/api/timeline${qs(params)}`),
-    getReviewQueue: (status = "pending") => request(`/api/review-queue${qs({ status })}`),
+    getReviewQueue: (status = "pending", category = "all", limit = 100) =>
+      request(`/api/review-queue${qs({ status, category, limit })}`),
+    resolveReviewQueueItem: (itemId, payload) =>
+      request(`/api/review-queue/${itemId}/resolve`, { method: "POST", body: JSON.stringify(payload) }),
+    getDataQuality: () => request("/api/data-quality"),
+    getDataQualityDrilldown: (metric, limit = 100) =>
+      request(`/api/data-quality/drilldown${qs({ metric, limit })}`),
     getDocuments: (params) => request(`/api/documents${qs(params)}`),
     ingestOfficialUrl: (payload) =>
       request("/api/documents/ingest-url", { method: "POST", body: JSON.stringify(payload) }),

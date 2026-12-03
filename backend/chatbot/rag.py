@@ -734,13 +734,28 @@ class RegulatoryChatbot:
             identified_ingredients=identified_ings if identified_ings else None,
         )
 
-        # No-result behavior (Section 13)
+        # No-result behavior (Section 13 + V4 Section 19 coverage-gap disclosure)
         if not records:
+            cov_note = ""
+            try:
+                with self.db.read_connection() as conn:
+                    unres_cnt = conn.execute(
+                        "SELECT COUNT(*) FROM decisions WHERE record_validity = 'unresolved_fragment'"
+                    ).fetchone()[0]
+                    docs_cnt = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+                cov_note = (
+                    f"\n\n*Archive coverage disclosure: This local index covers {docs_cnt:,} downloaded CDSCO documents "
+                    f"({unres_cnt:,} historical fragments remain unresolved after PDF audit) and does not encompass "
+                    "non-digitized approvals, Sugam/Drugs@CDSCO entries outside scraped lists, or State Licensing Authority approvals.*"
+                )
+            except Exception:
+                cov_note = ""
             no_res_answer = (
                 f"{NO_RESULT_PRIMARY_NOTICE}\n\n"
                 f"{NO_RESULT_LEGAL_DISCLAIMER}\n\n"
                 "Final approval, rejection, or prohibition status cannot be established from the currently indexed local CDSCO records. "
                 "Use the **Search Google** or **Search CDSCO Website** buttons below to check external official sources."
+                f"{cov_note}"
             )
             return {
                 "question": question,
@@ -948,8 +963,25 @@ class RegulatoryChatbot:
             f"**Drug Monograph Context:** {canon_name} (`{ident['stable_uid']}` · {ident['drug_type']})",
             f"**Human Status:** {full_monograph['overview']['human_status']} | **Veterinary Status:** {full_monograph['overview']['veterinary_status']}",
             f"**Scope-Aware Summary:** {full_monograph['overview']['regulatory_summary_note']}",
-            "",
         ]
+        # V4 Component-role & unresolved-role disclosure (e.g., EDTA in Ceftriaxone + Sulbactam + EDTA)
+        comp_roles = ident.get("component_roles") or []
+        non_active_or_flagged = [
+            c for c in comp_roles if c.get("component_role") != "ACTIVE_INGREDIENT" or c.get("role_review_required")
+        ]
+        if non_active_or_flagged:
+            role_notes = "; ".join(
+                f"{c['component_name']} ({c['component_role']}, confidence: {c['role_confidence']}"
+                + (", review flagged" if c.get("role_review_required") else "")
+                + ")"
+                for c in non_active_or_flagged
+            )
+            lines.append(f"**Formulation Component Roles:** {role_notes}")
+            if ident.get("active_composition_signature") and ident.get("active_composition_signature") != ident.get("published_formulation_signature"):
+                lines.append(
+                    f"**Signatures:** Active: `{ident['active_composition_signature']}` | Published formulation: `{ident['published_formulation_signature']}`"
+                )
+        lines.append("")
 
         if eff_iu and eff_iu.upper() == "VETERINARY" and not records:
             lines.append(
