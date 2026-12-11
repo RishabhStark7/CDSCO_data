@@ -172,11 +172,20 @@ class RegulatorySearchEngine:
             where.append("LOWER(COALESCE(d.subdivision_name, '')) LIKE '%' || LOWER(?) || '%'")
             params.append(filters["subdivision"])
         if filters.get("manufacturer"):
+            mf_raw = filters["manufacturer"].strip()
+            mf_norm = norm_text(mf_raw)
             where.append(
                 "(LOWER(COALESCE(d.manufacturer_name, '')) LIKE '%' || LOWER(?) || '%' "
-                "OR LOWER(COALESCE(m.canonical_name, '')) LIKE '%' || LOWER(?) || '%')"
+                "OR LOWER(COALESCE(m.canonical_name, '')) LIKE '%' || LOWER(?) || '%' "
+                "OR LOWER(COALESCE(m.normalized_key, '')) LIKE '%' || ? || '%' "
+                "OR EXISTS ("
+                "  SELECT 1 FROM manufacturer_aliases ma "
+                "  WHERE ma.manufacturer_id = d.manufacturer_id "
+                "    AND (LOWER(ma.alias_name) LIKE '%' || LOWER(?) || '%' "
+                "         OR LOWER(COALESCE(ma.normalized_alias, '')) LIKE '%' || ? || '%')"
+                "))"
             )
-            params.extend([filters["manufacturer"], filters["manufacturer"]])
+            params.extend([mf_raw, mf_raw, mf_norm, mf_raw, mf_norm])
         if filters.get("date_from"):
             where.append("d.meeting_date >= ?")
             params.append(filters["date_from"])
@@ -768,8 +777,9 @@ class RegulatorySearchEngine:
         limit: int,
         offset: int,
     ) -> dict[str, Any]:
-        qn = norm_text(query)
-        # Match canonical manufacturers, aliases, or raw manufacturer_name
+        q_raw = (query or "").strip()
+        qn = norm_text(q_raw)
+        # Match canonical manufacturers, normalized keys, or validated manufacturer aliases
         mfr_ids = [
             int(r["id"])
             for r in conn.execute(
@@ -777,15 +787,22 @@ class RegulatorySearchEngine:
                 SELECT DISTINCT m.id
                 FROM manufacturers m
                 LEFT JOIN manufacturer_aliases ma ON ma.manufacturer_id = m.id
-                WHERE LOWER(m.canonical_name) LIKE '%' || ? || '%'
-                   OR LOWER(COALESCE(ma.alias_name, '')) LIKE '%' || ? || '%'
+                WHERE COALESCE(m.entity_status, 'valid') = 'valid'
+                  AND (
+                      LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'
+                      OR LOWER(COALESCE(m.normalized_key, '')) LIKE '%' || ? || '%'
+                      OR LOWER(COALESCE(ma.alias_name, '')) LIKE '%' || LOWER(?) || '%'
+                      OR LOWER(COALESCE(ma.normalized_alias, '')) LIKE '%' || ? || '%'
+                  )
                 """,
-                (qn, qn),
+                (q_raw, qn, q_raw, qn),
             ).fetchall()
         ]
         # Fuzzy fallback for manufacturer spelling variations
         if not mfr_ids:
-            all_mfrs = conn.execute("SELECT id, canonical_name FROM manufacturers").fetchall()
+            all_mfrs = conn.execute(
+                "SELECT id, canonical_name FROM manufacturers WHERE COALESCE(entity_status, 'valid') = 'valid'"
+            ).fetchall()
             for m in all_mfrs:
                 if fuzz.partial_ratio(qn, norm_text(m["canonical_name"])) >= 82:
                     mfr_ids.append(int(m["id"]))
@@ -795,10 +812,13 @@ class RegulatorySearchEngine:
             for r in conn.execute(
                 f"""
                 SELECT id FROM decisions
-                WHERE LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || ? || '%'
-                {'OR manufacturer_id IN (' + ','.join('?' for _ in mfr_ids) + ')' if mfr_ids else ''}
+                WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision'
+                  AND (
+                      LOWER(COALESCE(manufacturer_name,'')) LIKE '%' || LOWER(?) || '%'
+                      {'OR manufacturer_id IN (' + ','.join('?' for _ in mfr_ids) + ')' if mfr_ids else ''}
+                  )
                 """,
-                [qn, *mfr_ids],
+                [q_raw, *mfr_ids],
             ).fetchall()
         ]
         rows = self._query_filtered_decisions(conn, filters=filters, decision_ids=dec_ids)

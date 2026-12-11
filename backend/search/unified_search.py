@@ -588,8 +588,9 @@ class UnifiedSearchService:
     def _search_valid_manufacturers(
         self, conn: sqlite3.Connection, clean_q: str, limit: int = 12
     ) -> list[dict[str, Any]]:
-        """Search ONLY validated manufacturers (`entity_status = 'valid'`)."""
-        qn = norm_text(clean_q)
+        """Search ONLY validated canonical manufacturers (`entity_status = 'valid'`), matching synonyms too."""
+        q_raw = (clean_q or "").strip()
+        qn = norm_text(q_raw)
         if len(qn) < 2:
             return []
         rows = conn.execute(
@@ -598,18 +599,46 @@ class UnifiedSearchService:
                    COUNT(d.id) AS decision_count,
                    MAX(d.meeting_date) AS latest_meeting_date
             FROM manufacturers m
-            LEFT JOIN decisions d ON d.manufacturer_id = m.id
+            LEFT JOIN decisions d
+              ON d.manufacturer_id = m.id
+             AND COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'
             WHERE COALESCE(m.entity_status, 'valid') = 'valid'
-              AND LOWER(m.canonical_name) LIKE '%' || ? || '%'
+              AND (
+                  LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'
+                  OR LOWER(COALESCE(m.normalized_key, '')) LIKE '%' || ? || '%'
+                  OR EXISTS (
+                      SELECT 1 FROM manufacturer_aliases ma
+                      WHERE ma.manufacturer_id = m.id
+                        AND (LOWER(ma.alias_name) LIKE '%' || LOWER(?) || '%'
+                             OR LOWER(COALESCE(ma.normalized_alias, '')) LIKE '%' || ? || '%')
+                  )
+              )
             GROUP BY m.id
             HAVING COUNT(d.id) > 0
-            ORDER BY CASE WHEN LOWER(m.canonical_name) LIKE ? || '%' THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN LOWER(m.canonical_name) LIKE LOWER(?) || '%' THEN 0 ELSE 1 END,
                      decision_count DESC, m.canonical_name ASC
             LIMIT ?
             """,
-            (qn, qn, limit),
+            (q_raw, qn, q_raw, qn, q_raw, limit),
         ).fetchall()
-        return [dict(r) for r in rows]
+        mfrs = [dict(r) for r in rows]
+        if mfrs:
+            mids = [int(m["id"]) for m in mfrs]
+            ph = ",".join("?" for _ in mids)
+            amap: dict[int, list[str]] = {mid: [] for mid in mids}
+            for ar in conn.execute(
+                f"SELECT manufacturer_id, alias_name FROM manufacturer_aliases WHERE manufacturer_id IN ({ph}) ORDER BY LENGTH(alias_name) ASC, alias_name ASC",
+                mids,
+            ).fetchall():
+                aname = (ar["alias_name"] or "").strip()
+                if aname and aname not in amap[int(ar["manufacturer_id"])]:
+                    amap[int(ar["manufacturer_id"])].append(aname)
+            for m in mfrs:
+                canon_low = (m["canonical_name"] or "").strip().lower()
+                als = [a for a in amap.get(int(m["id"]), []) if a.lower() != canon_low]
+                m["aliases"] = als
+                m["alias_count"] = len(als)
+        return mfrs
 
     def _search_source_documents(
         self, conn: sqlite3.Connection, clean_q: str, intended_use: str | None = None, limit: int = 15

@@ -711,16 +711,29 @@ window.SearchView = (() => {
           </section>`;
       }
 
-      // Section 3: Matching Validated Manufacturers
+      // Section 3: Matching Validated Manufacturers (with consolidated synonyms)
       if (mfrs.length) {
         html += `
           <div class="card card-compact">
-            <div class="field-label" style="margin-bottom:8px;">Manufacturers (${mfrs.length})</div>
-            <div class="row-wrap" style="gap:8px;">
+            <div class="field-label" style="margin-bottom:10px;">Manufacturers (${mfrs.length})</div>
+            <div class="stack-sm">
               ${mfrs
-                .map(
-                  (m) => `<button class="tab-chip" data-search-mfr="${esc(m.canonical_name)}">${esc(m.canonical_name)} <span class="muted" style="margin-left:4px;">(${m.decision_count})</span></button>`
-                )
+                .map((m) => {
+                  const synHtml = window.ManufacturersView && typeof window.ManufacturersView.renderSynonymChips === "function"
+                    ? window.ManufacturersView.renderSynonymChips(m.aliases || [], 5)
+                    : "";
+                  return `
+                    <div class="decision-card" role="button" tabindex="0" data-search-mfr="${esc(m.canonical_name)}" style="padding:12px 14px;cursor:pointer;">
+                      <div class="row-wrap" style="justify-content:space-between;align-items:baseline;gap:8px;">
+                        <div style="font-weight:600;color:var(--text-primary);font-size:14px;">${esc(m.canonical_name)}</div>
+                        <div class="row-wrap" style="gap:8px;">
+                          <span class="text-xs mono" style="font-weight:600;">${m.decision_count} ${m.decision_count === 1 ? "record" : "records"}</span>
+                          <span class="muted text-xs">&rarr;</span>
+                        </div>
+                      </div>
+                      ${synHtml}
+                    </div>`;
+                })
                 .join("")}
             </div>
           </div>`;

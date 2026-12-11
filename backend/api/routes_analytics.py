@@ -587,25 +587,44 @@ def list_manufacturers(
     intended_use: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
 ):
+    from backend.search.normalizer import norm_text
+
     db = request.app.state.db
     with db.read_connection() as conn:
         clauses: list[str] = ["COALESCE(m.entity_status, 'valid') = 'valid'"]
-        params: list[Any] = []
-        if q.strip():
-            clauses.append("LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%'")
-            params.append(q.strip())
+        join_params: list[Any] = []
+        where_params: list[Any] = []
+
+        q_clean = q.strip()
+        if q_clean:
+            q_norm = norm_text(q_clean)
+            clauses.append(
+                "("
+                "LOWER(m.canonical_name) LIKE '%' || LOWER(?) || '%' "
+                "OR LOWER(COALESCE(m.normalized_key, '')) LIKE '%' || ? || '%' "
+                "OR EXISTS ("
+                "  SELECT 1 FROM manufacturer_aliases ma "
+                "  WHERE ma.manufacturer_id = m.id "
+                "    AND (LOWER(ma.alias_name) LIKE '%' || LOWER(?) || '%' "
+                "         OR LOWER(COALESCE(ma.normalized_alias, '')) LIKE '%' || ? || '%')"
+                ")"
+                ")"
+            )
+            where_params.extend([q_clean, q_norm, q_clean, q_norm])
+
         iu = (intended_use or "").strip().upper()
-        join_extra = ""
+        join_extra = " AND COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'"
         if iu and iu not in ("ALL", "ANY"):
             if iu == "HUMAN":
-                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')"
+                join_extra += " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('HUMAN', 'HUMAN_AND_VETERINARY')"
             elif iu == "VETERINARY":
-                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')"
+                join_extra += " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) IN ('VETERINARY', 'HUMAN_AND_VETERINARY')"
             else:
-                join_extra = " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) = ?"
-                params.insert(0, iu)
+                join_extra += " AND UPPER(COALESCE(d.intended_use_category, 'UNSPECIFIED')) = ?"
+                join_params.append(iu)
+
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        having = "HAVING COUNT(d.id) > 0" if join_extra else ""
+        having = "HAVING COUNT(d.id) > 0"
         rows = conn.execute(
             f"""
             SELECT m.id, m.canonical_name, m.location,
@@ -620,9 +639,44 @@ def list_manufacturers(
             ORDER BY decision_count DESC, m.canonical_name ASC
             LIMIT ?
             """,
-            [*params, limit],
+            [*join_params, *where_params, limit],
         ).fetchall()
-    return {"total": len(rows), "manufacturers": [dict(r) for r in rows]}
+
+        mfr_list = [dict(r) for r in rows]
+        if mfr_list:
+            mids = [int(m["id"]) for m in mfr_list]
+            ph = ",".join("?" for _ in mids)
+            alias_map: dict[int, list[str]] = {mid: [] for mid in mids}
+            for ar in conn.execute(
+                f"""
+                SELECT manufacturer_id, alias_name
+                FROM manufacturer_aliases
+                WHERE manufacturer_id IN ({ph})
+                ORDER BY LENGTH(alias_name) ASC, alias_name ASC
+                """,
+                mids,
+            ).fetchall():
+                mid = int(ar["manufacturer_id"])
+                aname = (ar["alias_name"] or "").strip()
+                if aname and aname not in alias_map[mid]:
+                    alias_map[mid].append(aname)
+            for m in mfr_list:
+                canon_low = (m["canonical_name"] or "").strip().lower()
+                # Filter out redundant "M/s ..." duplicates if clean name is already shown
+                clean_aliases: list[str] = []
+                seen_low: set[str] = {canon_low}
+                for a in alias_map.get(int(m["id"]), []):
+                    al = a.lower()
+                    if al in seen_low:
+                        continue
+                    if al.startswith(("m/s ", "m/s. ", "ms ")) and al.split(" ", 1)[1].strip() in seen_low:
+                        continue
+                    seen_low.add(al)
+                    clean_aliases.append(a)
+                m["aliases"] = clean_aliases
+                m["alias_count"] = len(clean_aliases)
+
+    return {"total": len(mfr_list), "manufacturers": mfr_list}
 
 
 @router.get("/drugs")

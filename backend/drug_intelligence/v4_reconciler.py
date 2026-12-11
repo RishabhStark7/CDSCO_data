@@ -24,6 +24,11 @@ from backend.drug_intelligence.entity_cleanup import (
     audit_and_clean_manufacturers,
     classify_manufacturer_string,
 )
+from backend.drug_intelligence.manufacturer_normalizer import (
+    clean_manufacturer_display,
+    compute_manufacturer_family_key,
+    consolidate_manufacturers,
+)
 from backend.drug_intelligence.intended_use import (
     classify_decision_intended_use,
     compute_document_intended_use_summary,
@@ -39,22 +44,62 @@ def _upsert_valid_manufacturer(
     raw_name: str,
     role: str | None = None,
 ) -> int | None:
-    """Insert or return a validated manufacturer entity without merging distinct legal entities."""
+    """Insert or return a validated manufacturer entity, matching consolidated family aliases."""
     status, reason = classify_manufacturer_string(raw_name)
     if status != "valid":
         return None
     mfr_raw, mfr_canon, mfr_loc = normalize_manufacturer(raw_name)
-    display_name = (mfr_canon or mfr_raw or raw_name).strip()
+    display_name = clean_manufacturer_display(mfr_canon or mfr_raw or raw_name)
     nkey = norm_text(display_name)
     if not nkey:
         return None
 
+    # First check exact canonical_name / normalized_key or validated manufacturer_aliases
     row = conn.execute(
-        "SELECT id FROM manufacturers WHERE normalized_key = ? OR LOWER(canonical_name) = LOWER(?)",
+        """
+        SELECT id FROM manufacturers
+        WHERE COALESCE(entity_status, 'valid') = 'valid'
+          AND (normalized_key = ? OR LOWER(canonical_name) = LOWER(?))
+        LIMIT 1
+        """,
         (nkey, display_name),
     ).fetchone()
+    if not row:
+        row = conn.execute(
+            """
+            SELECT m.id
+            FROM manufacturer_aliases ma
+            JOIN manufacturers m ON m.id = ma.manufacturer_id
+            WHERE COALESCE(m.entity_status, 'valid') = 'valid'
+              AND (ma.normalized_alias = ? OR LOWER(ma.alias_name) = LOWER(?))
+            LIMIT 1
+            """,
+            (nkey, display_name),
+        ).fetchone()
+
     if row:
         mid = int(row["id"])
+        conn.execute(
+            """
+            UPDATE manufacturers
+            SET entity_status = 'valid',
+                entity_audit_reason = ?,
+                normalized_legal_name = COALESCE(NULLIF(normalized_legal_name, ''), ?),
+                entity_role = COALESCE(NULLIF(entity_role, ''), ?),
+                address_text = COALESCE(NULLIF(address_text, ''), ?)
+            WHERE id = ?
+            """,
+            (reason, display_name, role or "Applicant", mfr_loc, mid),
+        )
+        return mid
+
+    # Fallback: check if a merged_alias row already holds this normalized_key
+    existing_any = conn.execute(
+        "SELECT id FROM manufacturers WHERE normalized_key = ? OR LOWER(canonical_name) = LOWER(?) LIMIT 1",
+        (nkey, display_name),
+    ).fetchone()
+    if existing_any:
+        mid = int(existing_any["id"])
         conn.execute(
             """
             UPDATE manufacturers
@@ -137,8 +182,10 @@ def run_v4_reconciliation(db: DatabaseManager) -> dict[str, Any]:
                 mfr_cleared += 1
 
         mfr_audit_post = audit_and_clean_manufacturers(conn)
+        mfr_consol = consolidate_manufacturers(conn)
         summary["manufacturers"] = {
             **mfr_audit_post,
+            **mfr_consol,
             "decisions_linked_valid_manufacturer": mfr_linked,
             "invalid_manufacturers_cleared": mfr_cleared,
         }

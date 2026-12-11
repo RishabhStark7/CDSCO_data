@@ -498,3 +498,85 @@ def test_v4_stereochemical_separation_etodolac_vs_s_plus_etodolac(tmp_path: Path
         assert enantiomer.stable_uid == ban_s_plus.stable_uid, "S(+) Etodolac approval and S(+) Etodolac ban must share identity"
         assert "S(+)" in (enantiomer.canonical_name or "")
 
+
+def test_v4_manufacturer_consolidation_and_synonyms_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify Centaur / Centaur Pharma / Centaur Pharmaceuticals Pvt. Ltd. consolidate into one entity
+    with synonyms exposed in /api/manufacturers and searchable via /api/search, while preserving distinct divisions."""
+    from backend.drug_intelligence.manufacturer_normalizer import (
+        compute_manufacturer_family_key,
+        consolidate_manufacturers,
+    )
+
+    monkeypatch.setenv("CDSCO_DISABLE_STARTUP_UPDATE", "1")
+    monkeypatch.setenv("CDSCO_SKIP_SAMPLE_SEED", "1")
+
+    # 1. Family key unit checks
+    assert compute_manufacturer_family_key("Centaur") == "centaur"
+    assert compute_manufacturer_family_key("Centaur Pharma") == "centaur"
+    assert compute_manufacturer_family_key("Centaur Pharmaceuticals") == "centaur"
+    assert compute_manufacturer_family_key("Centaur Pharmaceuticals Pvt. Ltd.") == "centaur"
+    assert compute_manufacturer_family_key("Centaur Pharmaceuticals Private Limited.") == "centaur"
+    assert compute_manufacturer_family_key("M/s. Centaur Pharmaceutica ls Private Limited") == "centaur"
+    assert compute_manufacturer_family_key("Alkem Laboratories Ltd.") == "alkem"
+    assert compute_manufacturer_family_key("Alkem Health Science") == "alkem health science"
+    assert compute_manufacturer_family_key("Alkem Health Sciences") == "alkem health science"
+
+    # 2. Full DB consolidation + API verification
+    db = DatabaseManager(tmp_path / "mfr_consol.db")
+    db.initialize()
+    with db.transaction() as conn:
+        sec_id = int(conn.execute("SELECT id FROM committees WHERE code = 'SEC'").fetchone()["id"])
+        doc_id = int(
+            conn.execute(
+                "INSERT INTO documents (stable_uid, title, committee_id, source_url, processing_status) VALUES ('doc-mfr-test-1', 'SEC Mfr Test', ?, 'https://cdsco.gov.in/mfr-test.pdf', 'extracted')",
+                (sec_id,),
+            ).lastrowid
+        )
+        variants = [
+            "Centaur",
+            "Centaur Pharma",
+            "Centaur Pharmaceuticals",
+            "Centaur Pharmaceuticals Pvt. Ltd.",
+            "Centaur Pharmaceutica ls Private Limited",
+            "Alkem Laboratories Ltd.",
+            "Alkem Health Science",
+        ]
+        for idx, mname in enumerate(variants, start=1):
+            mid = int(
+                conn.execute(
+                    "INSERT INTO manufacturers (canonical_name, normalized_key, entity_status) VALUES (?, ?, 'valid')",
+                    (mname, mname.lower()),
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO decisions (
+                    stable_uid, document_id, committee_id, committee_name, meeting_date,
+                    drug_name, manufacturer_id, manufacturer_name,
+                    exact_recommendation, decision_classification, record_validity
+                ) VALUES (?, ?, ?, 'Subject Expert Committee (SEC)', '2026-01-10', ?, ?, ?, 'Recommended', 'Approval Recommended', 'genuine_decision')
+                """,
+                (f"dec-mfr-test-{idx}", doc_id, sec_id, f"TestDrug{idx}", mid, mname),
+            )
+        consol = consolidate_manufacturers(conn)
+        assert consol["valid_canonical_manufacturers"] == 3  # Centaur, Alkem Labs, Alkem Health Science
+        assert consol["duplicate_rows_merged"] == 4
+
+    app = create_app(db_manager=db, enable_startup_updates=False)
+    with TestClient(app) as client:
+        # Searching by synonym "Centaur Pharma" returns the consolidated Centaur entity with all 5 decisions & aliases
+        r_mfr = client.get("/api/manufacturers", params={"q": "Centaur Pharma"})
+        assert r_mfr.status_code == 200
+        mfrs = r_mfr.json()["manufacturers"]
+        assert len(mfrs) == 1
+        assert mfrs[0]["decision_count"] == 5
+        assert "Centaur" in mfrs[0]["aliases"]
+        assert "Centaur Pharma" in mfrs[0]["aliases"]
+        assert "Centaur Pharmaceuticals" in mfrs[0]["aliases"]
+
+        # Searching decisions by synonym returns all 5 consolidated Centaur decisions
+        r_srch = client.get("/api/search", params={"q": "Centaur Pharma", "mode": "manufacturer"})
+        assert r_srch.status_code == 200
+        assert r_srch.json()["total"] == 5
+
+
