@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from backend.config import CONTROLLED_CLASSIFICATIONS, DEFAULT_UNVERIFIED_STATUS_TEXT
+from backend.config import CONTROLLED_CLASSIFICATIONS, DEFAULT_UNVERIFIED_STATUS_TEXT, PARSER_VERSION
 from backend.database.db import DatabaseManager
 from backend.database.migrations import (
     refresh_document_intended_use,
@@ -21,6 +21,7 @@ from backend.drug_intelligence.canonicalizer import (
 )
 from backend.drug_intelligence.entity_cleanup import classify_manufacturer_string
 from backend.drug_intelligence.intended_use import classify_decision_intended_use
+from backend.drug_intelligence.regulatory_scope import classify_regulatory_scope
 
 
 def utc_now_iso() -> str:
@@ -475,6 +476,7 @@ class RegulatoryRepository:
         document_id: int,
         document_uid: str,
         decision: dict[str, Any],
+        resolver: CanonicalIngredientResolver | None = None,
     ) -> tuple[int, str, bool]:
         """Insert or update a structured regulatory decision transactionally."""
         committee_code = decision.get("committee_code") or "OTHER"
@@ -753,8 +755,15 @@ class RegulatoryRepository:
                 (dec_id, reason, flags_json, priority),
             )
 
-        # v2 Drug-Centric Layer: resolve canonical drug entity, classify intended use, and refresh drug status summary
-        self._apply_drug_centric_enrichment(conn, dec_id, document_id, decision, canonical_ing_names)
+        # v2/v4 Drug-Centric Layer: resolve canonical drug entity, intended use, regulatory scope, and status summary
+        self._apply_drug_centric_enrichment(
+            conn,
+            dec_id,
+            document_id,
+            decision,
+            canonical_ing_names,
+            resolver=resolver,
+        )
 
         return dec_id, stable_uid, is_new
 
@@ -765,6 +774,7 @@ class RegulatoryRepository:
         document_id: int,
         decision_input: dict[str, Any],
         canonical_ing_names: list[str],
+        resolver: CanonicalIngredientResolver | None = None,
     ) -> None:
         """Resolve canonical drug entity, evidence-based intended use, and aggregated status for a decision."""
         row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
@@ -791,9 +801,10 @@ class RegulatoryRepository:
             iu_ver = iu.intended_use_verification_status
 
         form = extract_formulation_details(d)
-        resolver = CanonicalIngredientResolver(conn)
+        active_resolver = resolver or CanonicalIngredientResolver(conn)
         linked_ings = [{"canonical_name": n} for n in canonical_ing_names]
-        res = resolver.resolve_decision(d, linked_ingredients=linked_ings)
+        res = active_resolver.resolve_decision(d, linked_ingredients=linked_ings)
+        scope_type, _ = classify_regulatory_scope(d)
 
         canon_drug_id: int | None = None
         if res.is_drug_entity and res.stable_uid and res.canonical_name and res.composition_signature:
@@ -829,7 +840,13 @@ class RegulatoryRepository:
                 intended_use_confidence = ?,
                 intended_use_verification_status = ?,
                 mapping_status = ?,
-                mapping_notes = ?
+                mapping_notes = ?,
+                active_composition_signature = COALESCE(?, active_composition_signature),
+                exact_chemical_signature = COALESCE(?, exact_chemical_signature),
+                published_formulation_signature = COALESCE(?, published_formulation_signature),
+                regulatory_scope_type = COALESCE(?, regulatory_scope_type),
+                record_validity = COALESCE(NULLIF(record_validity, ''), 'genuine_decision'),
+                parser_version = COALESCE(NULLIF(parser_version, ''), ?)
             WHERE id = ?
             """,
             (
@@ -849,6 +866,11 @@ class RegulatoryRepository:
                 iu_ver,
                 res.mapping_status,
                 res.mapping_notes,
+                res.active_composition_signature,
+                res.exact_chemical_signature,
+                res.published_formulation_signature,
+                scope_type,
+                PARSER_VERSION,
                 decision_id,
             ),
         )

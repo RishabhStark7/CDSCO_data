@@ -11,7 +11,7 @@ from backend.search.normalizer import detect_salt_form
 
 MONTH_MAP = {
     "jan": 1, "january": 1,
-    "feb": 2, "february": 2,
+    "feb": 2, "february": 2, "februaryy": 2,
     "mar": 3, "march": 3,
     "apr": 4, "april": 4,
     "may": 5,
@@ -102,8 +102,8 @@ def parse_date_to_iso(text: str | None) -> str | None:
             except ValueError:
                 pass
 
-    # DD.MM.YY or DD/MM/YY or DD-MM-YY (e.g. "25-11-24", "16.07.15")
-    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2})\b", s)
+    # DD.MM.YY or DD/MM/YY or DD-MM-YY (including typo like "10.03,10")
+    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./,-](\d{2})\b", s)
     if m:
         day, mon, yr2 = int(m.group(1)), int(m.group(2)), int(m.group(3))
         yr = (1900 + yr2) if yr2 >= 50 else (2000 + yr2)
@@ -166,6 +166,14 @@ def parse_date_to_iso(text: str | None) -> str | None:
         if mon and 1950 <= yr <= 2099:
             return f"{yr:04d}-{mon:02d}-01"
 
+    # YYYY-Month or YYYY Month (e.g. "1970- January", "1986-January", "1973-September/ October")
+    m = re.search(r"\b(19\d{2}|20\d{2})[\s,\-]+([A-Za-z]{3,9})\b", s, flags=re.I)
+    if m:
+        yr = int(m.group(1))
+        mon = MONTH_MAP.get(m.group(2).lower())
+        if mon and 1950 <= yr <= 2099:
+            return f"{yr:04d}-{mon:02d}-01"
+
     # Mon-YY (e.g. "Jan-61", "Aug-61", "Nov-24")
     m = re.search(r"\b([A-Za-z]{3,9})[\s\-]+(\d{2})\b", s, flags=re.I)
     if m:
@@ -174,6 +182,10 @@ def parse_date_to_iso(text: str | None) -> str | None:
         if mon:
             yr = (1900 + yr2) if yr2 >= 50 else (2000 + yr2)
             return f"{yr:04d}-{mon:02d}-01"
+
+    # Standalone 4-digit year (e.g. "1981")
+    if re.fullmatch(r"(19\d{2}|20\d{2})", s):
+        return f"{s}-01-01"
 
     return None
 

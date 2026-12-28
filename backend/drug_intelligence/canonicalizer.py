@@ -261,6 +261,11 @@ _BUILTIN_SYNONYMS: dict[str, str] = {
     "sodium feredetate": "Sodium-Iron Edetate",
     "sodium iron edetate": "Sodium-Iron Edetate",
     "sodium-iron edetate": "Sodium-Iron Edetate",
+    "levocetrizine": "Levocetirizine",
+    "levocetirizine": "Levocetirizine",
+    "oral rehydration salts": "Oral Rehydration Salts",
+    "rehydration salts": "Oral Rehydration Salts",
+    "ors": "Oral Rehydration Salts",
     "nafithromycin": "Nafithromycin",
     "vonoprazan": "Vonoprazan",
     "durvalumab": "Durvalumab",
@@ -365,13 +370,14 @@ _DOSAGE_FORM_WORDS = (
     r"pre[\-\s]*filled\s+(?:syringes?|pens?)|prefilled\s+(?:syringes?|pens?)|transdermal\s+patch|"
     r"vaginal\s+(?:film|films|inserts?|tablets?|suppositories?|gel|cream)|"
     r"film[\s\-]*forming\s+lotion|alcoholic\s+preparation|aqueous\s+injection|snus\s+pouch|"
-    r"tablets?|tabs?\.?|capsules?|caps?\.?|injections?|inj\.?|infusions?|syrups?|suspensions?|"
+    r"hair\s+(?:cream|lotion|gel|oil|shampoo|solution|serum)|finished\s+formulations?|"
+    r"tablets?|tabs?\.?|capsules?|caps?\.?|injections?|inj\.?|infusions?|syrups?|suspensions?|elixirs?|dragees?|sprinkle|"
     r"solutions?|powders?|creams?|ointments?|gels?|lotions?|drops?|sprays?|inhalers?|rotacaps?|"
     r"respules?|suppositories?|suppository|pessaries?|granules?|sachets?|emulsions?|shampoos?|lozenges?|"
     r"pastilles?|patches?|implants?|vials?|ampoules?|syringes?|cartridges?|bottles?|pens?|strips?|films?|pouches?|gargles?|dispersion|"
-    r"otic|ophthalmic|topical|parenteral|intramammary|intramuscular|intravenous|subcutaneous|intrathecal|intravitreal|"
+    r"otic|ophthalmic|topical|tropical|cutaneous|parenteral|intramammary|intramuscular|intravenous|subcutaneous|intrathecal|intravitreal|"
     r"chewable|dispersible|soluble|disintegrating|lyophilized|film[\s\-]*coated|sugar[\s\-]*coated|enteric[\s\-]*coated|uncoated|"
-    r"aqueous|orphan\s+drug|synthetic\s+origin|kit|combikit|co[\-\s]*pack"
+    r"aqueous|orphan\s+drug|synthetic\s+origin|kit|combikit|co[\-\s]*pack|bulk"
 )
 _DOSAGE_FORM_RE = re.compile(rf"\b(?:{_DOSAGE_FORM_WORDS})\b", re.I)
 
@@ -707,9 +713,14 @@ class CanonicalIngredientResolver:
         if not token:
             return "", None
 
+        # Normalize Oral (rehydration salts) before parenthetical stripping
+        token = re.sub(r"\boral\s*\(\s*(rehydration\s+salts?)\s*\)", "Oral Rehydration Salts", token, flags=re.I)
+
         # Separate concatenated CamelCase salts & digits e.g. FlavoxateHCl, Tablets180mg, Tablets120, I.P.15mg
         token = _CONCAT_SALT_RE.sub(r"\1 \2", token)
         token = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|gm|ml|iu|%))", " ", token, flags=re.I)
+        token = re.sub(r"\b2\s*h\.?c\.?l\.?\b", " Dihydrochloride", token, flags=re.I)
+        token = re.sub(r"(?<=[a-z]{4})\s+sod\.?(?=\s|$|\.)", " Sodium", token, flags=re.I)
         token = re.sub(
             r"\b(tablets?|capsules?|injections?|infusions?|syrups?|suspensions?|solutions?|gels?|creams?|ointments?|drops?|sprays?)(\d+)\b",
             r"\1 \2",
@@ -760,12 +771,13 @@ class CanonicalIngredientResolver:
         token = _TRAILING_CLAUSE_RE.sub(" ", token)
         token = _RELEASE_ABBREV_RE.sub(" ", token)
 
-        # Strip isolated numbers and filler words
+        # Strip trailing strength-unit fragments (e.g. "per ml", standalone "ml", "mg")
+        token = re.sub(r"\bper\s+(?:ml|l|g|gm|vial|dose|tablet|capsule)\b", " ", token, flags=re.I)
         token = re.sub(r"(?:^|(?<=\s))\d+(?:\.\d+)?(?:\s*[/\-]\s*\d+(?:\.\d+)?)*(?=\s|$)", " ", token)
         token = re.sub(
             r"\b(?:eq\.?\s*to|eq\.?|equivalent\s+to|contains|containing|each|with|for|in|of|and|as|"
             r"sterile|oral|orally|topical|use|only|usp|bp|ip|ep|formulations?|dosage\s+forms?|dosage|"
-            r"part\s*\(?[ab]\)?|additional|new|strength|indication)\b",
+            r"ml|mg|mcg|gm|iu|part\s*\(?[ab]\)?|additional|new|strength|indication)\b",
             " ",
             token,
             flags=re.I,

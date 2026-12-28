@@ -24,6 +24,8 @@ from backend.config import (
     DEFAULT_CDSCO_GAZETTE_URL,
     DEFAULT_CDSCO_PUBLIC_NOTICES_URL,
     DEFAULT_CDSCO_RDNA_APPROVALS_PDF_URL,
+    DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL,
+    DEFAULT_CDSCO_SUGAM_DRUGS_URL,
 )
 from scraper.normalization import collapse_whitespace, parse_date_to_iso
 
@@ -710,3 +712,113 @@ class CDSCODiscoveryClient:
             "adr_entries": adr_entries,
             "inaccessible_urls": inaccessible,
         }
+
+    @staticmethod
+    def clean_sugam_html_bytes(raw: bytes) -> str:
+        """Decode SUGAM (cdscoonline.gov.in) JSP HTML and fix legacy Oracle/CP1252 mojibake sequences."""
+        cleaned = raw
+        replacements = (
+            (b"\xde\xa1\x05", b""),
+            (b"\xde\xa1", b""),
+            (b"\xe2?\xa5", b">="),
+            (b"\xe2?\xa4", b"<="),
+            (b"\xe2?\x9d", b'"'),
+            (b"\xe2?\x9c", b'"'),
+            (b"\xe2?\x98", b"'"),
+            (b"\xe2?\x99", b"'"),
+            (b"\xe2?\xa6", b"..."),
+            (b"\xe2?\x93", b"-"),
+            (b"\xe2?\x94", b"-"),
+            (b"\xe2?\xa2", b"-"),
+            (b"\xc3\x82\xc2\xb2", b"2"),
+            (b"\xc2\xb2", b"2"),
+            (b"\xc3\xa2?\xc2\xa2", b"-"),
+        )
+        for src, dst in replacements:
+            cleaned = cleaned.replace(src, dst)
+        text = cleaned.decode("cp1252", errors="replace")
+        # Fix common UTF-8-interpreted-as-Latin1 remnants
+        text = text.replace("Ã¢?\x9d", '"').replace("Ã¢?Â¢", "-").replace("Â²", "2")
+        # Strip stray C0 control characters (keep tab/newline/CR)
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+
+    @staticmethod
+    def parse_sugam_approved_drugs_html(
+        html: str,
+        source_url: str = DEFAULT_CDSCO_SUGAM_DRUGS_URL,
+        source_page_url: str = DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL,
+    ) -> dict[str, Any]:
+        """Parse all approved drug rows from Drugs@CDSCO (/CDSCO/soam/drug_data.jsp)."""
+        soup = BeautifulSoup(html, "lxml")
+        entries: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+
+        for tr in soup.find_all("tr"):
+            tds = tr.find_all(["td", "th"])
+            if len(tds) != 5:
+                continue
+            vals = [collapse_whitespace(td.get_text(" ", strip=True)) for td in tds]
+            sno, drug_name, strength, indication, date_raw = vals
+            low_sno = sno.lower()
+            if not sno or low_sno in ("sr.no", "s.no", "sl.no") or drug_name.lower() == "drug name":
+                continue
+            if not drug_name:
+                continue
+            dedup_key = (sno, drug_name.lower(), date_raw.lower())
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            approval_date = parse_date_to_iso(date_raw)
+            entries.append(
+                {
+                    "sno": sno,
+                    "drug_name": drug_name,
+                    "strength": strength,
+                    "indication": indication,
+                    "date_raw": date_raw,
+                    "approval_date": approval_date,
+                    "source_url": source_url,
+                    "source_page_url": source_page_url,
+                }
+            )
+
+        dates = [e["approval_date"] for e in entries if e.get("approval_date")]
+        return {
+            "entries": entries,
+            "latest_date": max(dates) if dates else None,
+            "oldest_date": min(dates) if dates else None,
+            "source_url": source_url,
+            "source_page_url": source_page_url,
+        }
+
+    def discover_sugam_approved_drugs(self, client: httpx.Client | None = None) -> dict[str, Any]:
+        """Fetch and parse the official Drugs@CDSCO registry from cdscoonline.gov.in."""
+        inaccessible: list[dict[str, str]] = []
+        own_client = client is None
+        http = client or self._client()
+        try:
+            last_exc: Exception | None = None
+            resp: httpx.Response | None = None
+            for attempt in range(3):
+                try:
+                    resp = http.get(DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    time.sleep(0.8 * (attempt + 1))
+            if resp is None:
+                raise last_exc or RuntimeError("Failed to fetch Drugs@CDSCO portal")
+            if resp.status_code >= 400:
+                inaccessible.append({"url": DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL, "error": f"HTTP {resp.status_code}"})
+                return {"entries": [], "latest_date": None, "oldest_date": None, "inaccessible_urls": inaccessible}
+            html = self.clean_sugam_html_bytes(resp.content)
+            parsed = self.parse_sugam_approved_drugs_html(html)
+            parsed["inaccessible_urls"] = inaccessible
+            return parsed
+        except Exception as exc:
+            logger.warning("Failed discovering Drugs@CDSCO portal: %s", exc)
+            inaccessible.append({"url": DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL, "error": str(exc)})
+            return {"entries": [], "latest_date": None, "oldest_date": None, "inaccessible_urls": inaccessible}
+        finally:
+            if own_client:
+                http.close()

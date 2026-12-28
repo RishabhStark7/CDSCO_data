@@ -16,15 +16,22 @@ from backend.config import (
     DEFAULT_CDSCO_ADR_URL,
     DEFAULT_CDSCO_APPROVED_DRUGS_URL,
     DEFAULT_CDSCO_BANNED_DRUGS_URL,
+    DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL,
+    DEFAULT_CDSCO_SUGAM_DRUGS_URL,
     SAMPLE_PDFS_DIR,
     get_pdf_dir,
 )
 from backend.database.db import DatabaseManager
 from backend.database.repository import RegulatoryRepository
+from backend.drug_intelligence.canonicalizer import CanonicalIngredientResolver
 from backend.sync.manager import SyncManager
 from scraper.discovery import CDSCODiscoveryClient
 from scraper.downloader import PDFDownloader, validate_official_cdsco_url
-from scraper.extraction import build_adr_safety_decision, extract_decisions_from_pdf
+from scraper.extraction import (
+    build_adr_safety_decision,
+    build_sugam_approved_drug_decision,
+    extract_decisions_from_pdf,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -865,6 +872,20 @@ class UpdateWorker:
                     logger.warning("CDSCO restrictions sync error: %s", exc)
                     errors.append(f"Restrictions sync warning: {exc}")
 
+            # Step 3c: Also keep Drugs@CDSCO (cdscoonline.gov.in/CDSCO/Drugs) portal approvals synced
+            if (
+                run_scrape
+                and not self._stop_event.is_set()
+                and (not committee_codes or any(c.upper() == "APPROVED_DRUGS" for c in committee_codes))
+            ):
+                try:
+                    sugam_res = self.sync_sugam_approved_drugs(request_delay=delay)
+                    if isinstance(scrape_result, dict):
+                        scrape_result["sugam_drugs_sync"] = sugam_res
+                except Exception as exc:
+                    logger.warning("Drugs@CDSCO portal sync error: %s", exc)
+                    errors.append(f"Drugs@CDSCO sync warning: {exc}")
+
             now_iso = datetime.now(timezone.utc).isoformat()
             counts = self._refresh_archive_counters()
             paused = bool(scrape_result and scrape_result.get("paused"))
@@ -1250,3 +1271,68 @@ class UpdateWorker:
         self._thread = threading.Thread(target=_worker, daemon=True, name="cdsco-restrictions-sync")
         self._thread.start()
         return True
+
+    def sync_sugam_approved_drugs(self, request_delay: float = 0.6) -> dict[str, Any]:
+        """Discover and idempotently ingest all approved drugs from Drugs@CDSCO (cdscoonline.gov.in/CDSCO/Drugs)."""
+        self._set_state(
+            stage="sugam_drugs_discovery",
+            message="Discovering approved drug entries from Drugs@CDSCO (cdscoonline.gov.in/CDSCO/Drugs)...",
+        )
+        client = CDSCODiscoveryClient(request_delay=request_delay)
+        discovered = client.discover_sugam_approved_drugs()
+        entries = list(discovered.get("entries") or [])
+        if not entries:
+            return {
+                "entries_discovered": 0,
+                "decisions_added": 0,
+                "decisions_updated": 0,
+                "inaccessible_urls": discovered.get("inaccessible_urls") or [],
+            }
+
+        latest_date = discovered.get("latest_date")
+        doc_meta = {
+            "title": "Drugs@CDSCO — New Drugs Approved by CDSCO (SUGAM Portal)",
+            "committee_code": "APPROVED_DRUGS",
+            "committee_name": "CDSCO Approved New Drugs",
+            "subdivision_name": "Drugs@CDSCO Portal (SUGAM)",
+            "meeting_date": latest_date,
+            "publication_date": latest_date,
+            "source_url": DEFAULT_CDSCO_SUGAM_DRUGS_URL,
+            "source_page_url": DEFAULT_CDSCO_SUGAM_DRUGS_DATA_URL,
+            "data_layer": "local_extracted",
+            "verification_status": "Verified",
+            "processing_status": "extracted",
+            "extracted_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+        added = 0
+        updated = 0
+        with self.db.transaction() as conn:
+            self.repo.get_or_create_committee(
+                conn,
+                code="APPROVED_DRUGS",
+                name="CDSCO Approved New Drugs",
+                url=DEFAULT_CDSCO_APPROVED_DRUGS_URL,
+                discovered_dynamically=False,
+            )
+            doc_id, doc_uid, _ = self.repo.upsert_document(conn, doc_meta)
+            resolver = CanonicalIngredientResolver(conn)
+            for entry in entries:
+                dec = build_sugam_approved_drug_decision(entry)
+                dec["data_layer"] = "local_extracted"
+                _, _, is_new = self.repo.upsert_decision(conn, doc_id, doc_uid, dec, resolver=resolver)
+                if is_new:
+                    added += 1
+                else:
+                    updated += 1
+            self.repo.refresh_document_decision_count(conn, doc_id)
+
+        self.db.rebuild_fts_indexes()
+        self._refresh_archive_counters()
+        return {
+            "entries_discovered": len(entries),
+            "decisions_added": added,
+            "decisions_updated": updated,
+            "latest_date": latest_date,
+            "inaccessible_urls": discovered.get("inaccessible_urls") or [],
+        }

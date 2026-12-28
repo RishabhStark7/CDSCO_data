@@ -37,7 +37,7 @@ _PRECLINICAL_ANIMAL_RE = re.compile(
 
 # Strong, explicit veterinary product / regulatory evidence
 _EXPLICIT_VET_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
-    (re.compile(r"\bfor\s+veterinary\s+use\b|\bveterinary\s+(?:use|drug|drugs|medicine|medicines|formulation|product|vaccine|biologicals?|application)\b", re.I), "Veterinary (explicit wording)", "Animals (Veterinary)"),
+    (re.compile(r"\bfor\s+ver?terinary\s+use\b|\bver?terinary\s+(?:use|drug|drugs|medicine|medicines|formulation|product|vaccine|biologicals?|application)\b", re.I), "Veterinary (explicit wording)", "Animals (Veterinary)"),
     (re.compile(r"\bfor\s+animal\s+use\b|\banimal\s+use\s+only\b|\bnot\s+for\s+human\s+use\b", re.I), "For animal use / Not for human use", "Animals (Veterinary)"),
     (re.compile(r"\bfood[\-\s]*producing\s+animals?\b|\banimal\s+rearing\s+system\b|\banimal\s+husbandry\b|\blivestock\b", re.I), "Food-producing animals / Livestock", "Food-producing animals / Livestock"),
     (re.compile(r"\bintramammary\b", re.I), "Intramammary veterinary dosage form", "Dairy cattle / Cows"),

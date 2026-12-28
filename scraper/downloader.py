@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 ALLOWED_OFFICIAL_DOMAINS = (
     "cdsco.gov.in",
     "www.cdsco.gov.in",
+    "cdscoonline.gov.in",
+    "www.cdscoonline.gov.in",
     "mohfw.gov.in",
     "www.mohfw.gov.in",
     "egazette.gov.in",

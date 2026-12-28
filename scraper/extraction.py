@@ -9,12 +9,13 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from pathlib import Path
 from typing import Any
 
-from backend.config import DEFAULT_UNVERIFIED_STATUS_TEXT
+from backend.config import DEFAULT_CDSCO_SUGAM_DRUGS_URL, DEFAULT_UNVERIFIED_STATUS_TEXT
 from scraper.normalization import (
     classify_recommendation,
     clean_pdf_text,
@@ -651,13 +652,15 @@ def _extract_fallback_narrative(parsed: ParsedPDF, meta: dict[str, Any]) -> list
 
 _APPROVED_FORM_STRIP_RE = re.compile(
     r"\b(?:"
-    r"bulk\s+drugs?|tablets?|capsules?|injections?|suspensions?|solutions?|syrups?|creams?|gels?|"
+    r"bulk(?:\s+drugs?)?|finished\s+formulations?|tablets?|tabs?\.?|capsules?|caps?\.?|"
+    r"injections?|inj\.?|suspensions?|susp\.?|solutions?|sol\.?|syrups?|creams?|gels?|"
     r"ointments?|drops?|sprays?|powders?|infusions?|vials?|ampoules?|prefilled\s+syringes?|"
-    r"film[\s\-]*coated|sugar[\s\-]*coated|enteric[\s\-]*coated|chewable|dispersible|"
+    r"elixirs?|dragees?|sprinkle|hair\s+(?:cream|lotion|gel|oil|shampoo|solution)|"
+    r"film[\s\-]*coated|sugar[\s\-]*coated|enteric[\s\-]*coated|uncoated|chewable|dispersible|"
     r"extended[\s\-]*release|sustained[\s\-]*release|modified[\s\-]*release|delayed[\s\-]*release|"
-    r"controlled[\s\-]*release|immediate[\s\-]*release|oral|topical|ophthalmic|nasal|rectal|"
-    r"intravenous|intramuscular|subcutaneous|sterile|lyophilized|concentrate|emulsion|lotion|"
-    r"shampoo|patch|inhaler|inhalation|spot[\s\-]*on|for\s+injection|for\s+oral|vet\.?|"
+    r"controlled[\s\-]*release|immediate[\s\-]*release|oral|topical|cutaneous|ophthalmic|nasal|rectal|"
+    r"intravenous|intramuscular|subcutaneous|i\.?\s*m\.?|i\.?\s*v\.?|sterile|lyophilized|concentrate|emulsion|lotion|"
+    r"shampoo|patch|inhaler|inhalation|spot[\s\-]*on|for\s+injection|for\s+oral|ver?terinary|vet\.?|"
     r"ip|bp|usp|ph\.?\s*eur\.?|each\s+ml\s+contains|eq\.?\s*to|equivalent\s+to|additional\s+indication"
     r")\b",
     flags=re.I,
@@ -671,11 +674,14 @@ _APPROVED_STRENGTH_RE = re.compile(
 
 def _clean_salt_token(fragment: str) -> str:
     s = collapse_whitespace(fragment)
+    s = re.sub(r"\boral\s*\(\s*(rehydration\s+salts?)\s*\)", "Oral Rehydration Salts", s, flags=re.I)
+    s = re.sub(r"(?<=[a-z])\.(?=[a-z]{3,})", " ", s, flags=re.I)
     s = re.sub(r"^(?:fdc\s+of|fixed\s+dose\s+combination\s+of|combination\s+of)\s+", "", s, flags=re.I)
     s = _APPROVED_STRENGTH_RE.sub(" ", s)
     s = _APPROVED_FORM_STRIP_RE.sub(" ", s)
     s = re.sub(r"\([^)]{0,40}\)", " ", s)
     s = re.sub(r"[^A-Za-z0-9\-\s]", " ", s)
+    s = re.sub(r"\b2\s*h\.?c\.?l\.?\b", "Dihydrochloride", s, flags=re.I)
     s = re.sub(r"\b\d+(?:\.\d+)?\b", " ", s)
     s = re.sub(r"\b(?:and|with|for|in|of|to|as|by|per|each|contains|containing|new|drug|drugs)\b", " ", s, flags=re.I)
     s = " ".join(s.split()).strip(" -")
@@ -1765,6 +1771,92 @@ def build_adr_safety_decision(adr_entry: dict[str, Any]) -> dict[str, Any]:
         "original_pdf_url": adr_entry.get("source_url"),
         "source_page_number": 1,
         "source_raw_text": f"{adr_entry.get('sno')} | {drug_raw} | {adr_text} | {adr_entry.get('release_date_raw')}",
+        "extraction_confidence": "High",
+        "confidence_score": 0.96,
+        "confidence_flags": [],
+    }
+
+
+def _clean_sugam_indication(raw: str | None) -> str:
+    txt = collapse_whitespace(raw or "")
+    if txt.lower() in ("", "na", "n/a", "-", "nil", "none"):
+        return ""
+    return txt
+
+
+def build_sugam_approved_drug_decision(entry: dict[str, Any]) -> dict[str, Any]:
+    """Convert a Drugs@CDSCO (cdscoonline.gov.in/CDSCO/Drugs) portal row into a structured verified decision."""
+    sno = str(entry.get("sno") or "").strip() or "1"
+    drug_raw = collapse_whitespace(entry.get("drug_name") or "")
+    strength_raw = collapse_whitespace(entry.get("strength") or "")
+    ind_raw = _clean_sugam_indication(entry.get("indication"))
+    date_raw = collapse_whitespace(entry.get("date_raw") or "")
+    approval_date = entry.get("approval_date") or parse_date_to_iso(date_raw)
+
+    parsed_drug = _parse_approved_salt_and_fdc(drug_raw, strength_raw)
+    if not parsed_drug.get("ingredients") and drug_raw:
+        parsed_drug["ingredients"] = [
+            {"raw": drug_raw, "canonical": drug_raw, "is_salt_form": False, "base_name": drug_raw}
+        ]
+        parsed_drug["active_ingredients_text"] = drug_raw
+
+    is_fdc = bool(parsed_drug.get("is_fdc"))
+    drug_kind = "FDC" if is_fdc else "Single Salt"
+
+    parts_rec = [f"Official CDSCO Approval Record (Drugs@CDSCO, {drug_kind})."]
+    if strength_raw:
+        parts_rec.append(f"Strength / Composition: {strength_raw}.")
+    if ind_raw:
+        parts_rec.append(f"Indication: {ind_raw}.")
+    if date_raw:
+        parts_rec.append(f"Date of Approval: {date_raw}.")
+    exact_rec = " ".join(parts_rec)
+
+    ind_summary = ind_raw or (f"Strength: {strength_raw}" if strength_raw else f"Approved by CDSCO ({drug_kind}).")
+    portal_url = entry.get("source_url") or DEFAULT_CDSCO_SUGAM_DRUGS_URL
+    basis = f"sugam_drug_data|{sno}|{drug_raw.lower()}|{date_raw.lower()}"
+    stable_uid = f"CDSCO-DEC-{hashlib.sha256(basis.encode('utf-8')).hexdigest()[:16].upper()}"
+
+    return {
+        "stable_uid": stable_uid,
+        "committee_code": "APPROVED_DRUGS",
+        "committee_name": "CDSCO Approved New Drugs",
+        "subdivision_name": "Drugs@CDSCO Portal (SUGAM)",
+        "meeting_date": approval_date,
+        "publication_date": approval_date,
+        "meeting_number": None,
+        "meeting_title": f"Drugs@CDSCO Approved New Drugs List — {drug_raw}",
+        "agenda_number": sno,
+        "cdsco_division": "New Drugs Division (Drugs@CDSCO)",
+        "application_number": None,
+        "drug_name": parsed_drug["drug_name"],
+        "ingredients": parsed_drug["ingredients"],
+        "active_ingredients_text": parsed_drug["active_ingredients_text"],
+        "fdc_composition": parsed_drug.get("fdc_composition"),
+        "is_fdc": is_fdc,
+        "brand_name": None,
+        "manufacturer_name": None,
+        "manufacturer_canonical": None,
+        "manufacturer_location": None,
+        "strength": parsed_drug.get("strength"),
+        "dosage_form": parsed_drug.get("dosage_form"),
+        "route": None,
+        "indication": ind_raw or None,
+        "approval_type": "Official FDC Approval" if is_fdc else "Official New Drug Approval",
+        "proposal_type": drug_kind,
+        "proposal_description": drug_raw,
+        "recommendation_summary": ind_summary[:320],
+        "exact_recommendation": exact_rec,
+        "decision_classification": "Approval Recommended",
+        "conditions": None,
+        "final_regulatory_action": f"Officially Approved by CDSCO ({drug_kind})",
+        "verified_regulatory_status": "Officially Approved by CDSCO (Drugs@CDSCO)",
+        "verification_status": "Verified",
+        "supporting_evidence": f"Drugs@CDSCO Official Portal ({date_raw or approval_date or 'cdscoonline.gov.in'})",
+        "historical_references": [],
+        "original_pdf_url": portal_url,
+        "source_page_number": 1,
+        "source_raw_text": " | ".join(p for p in (sno, drug_raw, strength_raw, ind_raw, date_raw) if p),
         "extraction_confidence": "High",
         "confidence_score": 0.96,
         "confidence_flags": [],
