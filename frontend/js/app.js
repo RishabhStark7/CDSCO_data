@@ -170,6 +170,14 @@ window.CDSCOApp = (() => {
     if (openDrawerScopedFn) openDrawerScopedFn();
   }
 
+  function syncModalScrollLock() {
+    const decOpen = !document.getElementById("decisionModalBackdrop")?.classList.contains("hidden");
+    const evOpen = !document.getElementById("evidenceModalBackdrop")?.classList.contains("hidden");
+    const locked = decOpen || evOpen;
+    document.documentElement.classList.toggle("modal-scroll-locked", locked);
+    document.body.classList.toggle("modal-scroll-locked", locked);
+  }
+
   async function openDecisionModal(decisionId, onUpdated = null) {
     const backdrop = document.getElementById("decisionModalBackdrop");
     const body = document.getElementById("modalBody");
@@ -177,6 +185,8 @@ window.CDSCOApp = (() => {
     const subEl = document.getElementById("modalSubtitle");
 
     backdrop.classList.remove("hidden");
+    syncModalScrollLock();
+    body.scrollTop = 0;
     body.innerHTML = `<div class="loading-box">Loading record</div>`;
 
     try {
@@ -289,12 +299,14 @@ window.CDSCOApp = (() => {
       if (monoBtn && dec.canonical_drug_uid) {
         monoBtn.addEventListener("click", () => {
           backdrop.classList.add("hidden");
+          syncModalScrollLock();
           openDrugMonograph(dec.canonical_drug_uid);
         });
       }
 
       document.getElementById("modalTimelineBtn").addEventListener("click", () => {
         backdrop.classList.add("hidden");
+        syncModalScrollLock();
         navigate("timeline", { query: drug });
       });
 
@@ -718,6 +730,7 @@ window.CDSCOApp = (() => {
       }
       if (e.key === "Escape") {
         document.getElementById("decisionModalBackdrop").classList.add("hidden");
+        syncModalScrollLock();
         closeGlobalAc();
       }
     });
@@ -788,11 +801,26 @@ window.CDSCOApp = (() => {
       document.getElementById("updateBanner").classList.add("hidden");
     });
 
-    const closeModal = () => document.getElementById("decisionModalBackdrop").classList.add("hidden");
+    const closeModal = () => {
+      document.getElementById("decisionModalBackdrop").classList.add("hidden");
+      syncModalScrollLock();
+    };
     document.getElementById("closeModalBtn").addEventListener("click", closeModal);
     document.getElementById("decisionModalBackdrop").addEventListener("click", (e) => {
       if (e.target.id === "decisionModalBackdrop") closeModal();
     });
+
+    // Automatically keep background scroll locked whenever any popup modal is visible
+    ["decisionModalBackdrop", "evidenceModalBackdrop"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && typeof MutationObserver === "function") {
+        new MutationObserver(syncModalScrollLock).observe(el, {
+          attributes: true,
+          attributeFilter: ["class"],
+        });
+      }
+    });
+    syncModalScrollLock();
 
     window.addEventListener("popstate", () => {
       const m = window.location.pathname.match(/^\/drugs\/([^/]+)$/);
@@ -826,5 +854,6 @@ window.CDSCOApp = (() => {
     pollUpdateStatus,
     setActiveMonographContext,
     setSearchExportParams,
+    syncModalScrollLock,
   };
 })();

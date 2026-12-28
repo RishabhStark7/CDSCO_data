@@ -76,6 +76,14 @@ html, body {
   letter-spacing: 0;
   -webkit-font-smoothing: antialiased;
 }
+html {
+  scrollbar-gutter: stable;
+}
+html.modal-scroll-locked,
+body.modal-scroll-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
 
 .hidden { display: none !important; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1188,6 +1196,7 @@ details.soft-fold[open] > summary::after { content: "−"; }
   align-items: center;
   justify-content: center;
   padding: var(--sp-6);
+  overscroll-behavior: contain;
 }
 .modal-dialog {
   background: var(--bg-card);
@@ -1198,6 +1207,7 @@ details.soft-fold[open] > summary::after { content: "−"; }
   max-height: 88vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   box-shadow: var(--shadow-float);
 }
 .modal-header {
@@ -1207,6 +1217,7 @@ details.soft-fold[open] > summary::after { content: "−"; }
   justify-content: space-between;
   align-items: flex-start;
   gap: var(--sp-4);
+  flex-shrink: 0;
 }
 .modal-header h2 {
   margin: 0;
@@ -1223,7 +1234,10 @@ details.soft-fold[open] > summary::after { content: "−"; }
 }
 .modal-body {
   padding: var(--sp-6);
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .detail-grid {
@@ -1890,6 +1904,7 @@ mark.hl-match {
   justify-content: center;
   z-index: 120;
   padding: 20px;
+  overscroll-behavior: contain;
 }
 .ev-modal-backdrop.hidden {
   display: none;
@@ -1936,6 +1951,7 @@ mark.hl-match {
 }
 .ev-modal-list-pane {
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 20px;
   display: flex;
   flex-direction: column;

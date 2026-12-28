@@ -23,7 +23,12 @@ window.EvidenceModal = (() => {
     const bd = getBackdrop();
     if (!bd || bd.classList.contains("hidden")) return;
     bd.classList.add("hidden");
-    document.body.style.overflow = "";
+    if (window.CDSCOApp && typeof window.CDSCOApp.syncModalScrollLock === "function") {
+      window.CDSCOApp.syncModalScrollLock();
+    } else {
+      document.documentElement.classList.remove("modal-scroll-locked");
+      document.body.classList.remove("modal-scroll-locked");
+    }
     window.scrollTo({ top: activeState.scrollY, behavior: "instant" });
     if (activeState.lastFocusEl && typeof activeState.lastFocusEl.focus === "function") {
       try {
@@ -251,7 +256,12 @@ window.EvidenceModal = (() => {
     renderPdfPane();
 
     bd.classList.remove("hidden");
-    document.body.style.overflow = "hidden";
+    if (window.CDSCOApp && typeof window.CDSCOApp.syncModalScrollLock === "function") {
+      window.CDSCOApp.syncModalScrollLock();
+    } else {
+      document.documentElement.classList.add("modal-scroll-locked");
+      document.body.classList.add("modal-scroll-locked");
+    }
     const closeBtn = document.getElementById("evModalCloseBtn");
     if (closeBtn) closeBtn.focus();
   }
