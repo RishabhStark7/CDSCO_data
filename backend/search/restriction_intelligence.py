@@ -153,6 +153,7 @@ def list_all_restrictions(
     ADR Safety Directives, and Committee-recommended prohibitions.
     """
     where = [
+        "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'",
         """(
             UPPER(COALESCE(c.code,'')) IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')
             OR d.decision_classification IN (

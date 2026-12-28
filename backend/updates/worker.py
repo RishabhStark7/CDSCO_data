@@ -24,6 +24,7 @@ from backend.config import (
 from backend.database.db import DatabaseManager
 from backend.database.repository import RegulatoryRepository
 from backend.drug_intelligence.canonicalizer import CanonicalIngredientResolver
+from backend.drug_intelligence.v4_reconciler import deduplicate_decisions
 from backend.sync.manager import SyncManager
 from scraper.discovery import CDSCODiscoveryClient
 from scraper.downloader import PDFDownloader, validate_official_cdsco_url
@@ -571,6 +572,7 @@ class UpdateWorker:
 
         with self.db.transaction() as conn:
             self.repo.link_historical_references(conn)
+            deduplicate_decisions(conn, refresh_drugs=True)
         self.db.rebuild_fts_indexes()
         counts = self._refresh_archive_counters()
 
@@ -1326,6 +1328,7 @@ class UpdateWorker:
                 else:
                     updated += 1
             self.repo.refresh_document_decision_count(conn, doc_id)
+            dedup_stats = deduplicate_decisions(conn, refresh_drugs=True)
 
         self.db.rebuild_fts_indexes()
         self._refresh_archive_counters()
@@ -1333,6 +1336,7 @@ class UpdateWorker:
             "entries_discovered": len(entries),
             "decisions_added": added,
             "decisions_updated": updated,
+            "deduplicated": dedup_stats,
             "latest_date": latest_date,
             "inaccessible_urls": discovered.get("inaccessible_urls") or [],
         }

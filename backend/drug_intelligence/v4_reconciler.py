@@ -8,13 +8,19 @@ existing drug_id_redirects, user_preferences, sync_history, and manual correctio
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
+from collections import defaultdict
 from typing import Any
 
 from backend.config import APP_VERSION, PARSER_VERSION
 from backend.database.db import DatabaseManager
-from backend.database.migrations import ensure_v2_schema, ensure_v4_schema
+from backend.database.migrations import (
+    ensure_v2_schema,
+    ensure_v4_schema,
+    refresh_single_drug_summary,
+)
 from backend.drug_intelligence.canonicalizer import (
     CanonicalIngredientResolver,
     extract_formulation_details,
@@ -125,6 +131,227 @@ def _upsert_valid_manufacturer(
         (display_name, nkey, mfr_loc, reason, display_name, role or "Applicant", mfr_loc),
     )
     return int(cur.lastrowid)
+
+
+_DEDUP_FORM_CANON: dict[str, str] = {
+    "tablet": "tablet", "tablets": "tablet", "tab": "tablet", "tabs": "tablet",
+    "film coated tablet": "tablet", "film-coated tablet": "tablet",
+    "sugar coated tablet": "tablet", "uncoated tablet": "tablet",
+    "chewable tablet": "tablet", "dispersible tablet": "tablet",
+    "capsule": "capsule", "capsules": "capsule", "cap": "capsule", "caps": "capsule",
+    "softgel capsule": "capsule", "hard gelatin capsule": "capsule",
+    "injection": "injection", "injections": "injection", "inj": "injection",
+    "solution": "solution", "solutions": "solution", "sol": "solution",
+    "ophthalmic solution": "solution", "respirator solution": "solution",
+    "suspension": "suspension", "suspensions": "suspension", "susp": "suspension",
+    "oral suspension": "suspension", "ophthalmic suspension": "suspension",
+    "syrup": "syrup", "syrups": "syrup", "elixir": "syrup",
+    "cream": "cream", "creams": "cream",
+    "gel": "gel", "gels": "gel",
+    "ointment": "ointment", "ointments": "ointment",
+    "drops": "drops", "drop": "drops", "eye drops": "drops", "ear drops": "drops",
+    "spray": "spray", "sprays": "spray", "nasal spray": "spray",
+    "powder": "powder", "powders": "powder",
+    "infusion": "infusion", "infusions": "infusion",
+    "lotion": "lotion", "lotions": "lotion",
+    "patch": "patch", "patches": "patch", "transdermal patch": "patch",
+    "inhaler": "inhaler", "inhalation": "inhaler",
+    "bulk drug": "bulk", "bulk": "bulk",
+}
+_DEDUP_DOSE_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|ug|µg|g|gm|kg|ml|l|iu|kiu|miu|%|mmol|meq)\b",
+    re.I,
+)
+_EACH_CONTAINER_RE = re.compile(
+    r"\beach\s+(?:\d+(?:\.\d+)?\s*)?(?:ml|l|g|gm|tablet|capsule|ampoule|vial|5\s*ml)\s+contains?\b",
+    re.I,
+)
+
+
+def _canon_dedup_form(raw: str | None) -> str:
+    n = norm_text(raw or "")
+    if not n:
+        return ""
+    if n in _DEDUP_FORM_CANON:
+        return _DEDUP_FORM_CANON[n]
+    for tok in n.split():
+        if tok in _DEDUP_FORM_CANON:
+            return _DEDUP_FORM_CANON[tok]
+    return n
+
+
+def _dedup_dose_signature(strength: str | None, drug_name: str | None) -> tuple[str, ...]:
+    cleaned_strength = _EACH_CONTAINER_RE.sub(" ", strength or "")
+    src = f"{cleaned_strength} {drug_name or ''}"
+    vals: list[str] = []
+    for m in _DEDUP_DOSE_RE.finditer(src):
+        tok = re.sub(r"\s+", "", m.group(0).lower())
+        tok = tok.replace("µg", "mcg").replace("ug", "mcg").replace("gm", "g")
+        if tok not in vals:
+            vals.append(tok)
+    return tuple(sorted(vals))
+
+
+def _primary_richness_score(r: dict[str, Any]) -> tuple[int, int, int, int, int, int, int]:
+    is_manual = 1 if r.get("verification_status") == "Manually Corrected" else 0
+    has_pdf = 1 if r.get("local_pdf_path") else 0
+    has_ind = 1 if (r.get("indication") or "").strip() else 0
+    has_str = 1 if (r.get("strength") or "").strip() else 0
+    has_form = 1 if (r.get("dosage_form") or "").strip() else 0
+    has_mfr = 1 if r.get("manufacturer_id") else 0
+    return (is_manual, has_pdf, has_ind, has_mfr, has_str, has_form, -int(r["id"]))
+
+
+def deduplicate_decisions(conn: sqlite3.Connection, refresh_drugs: bool = True) -> dict[str, int]:
+    """Non-destructively deduplicate overlapping CDSCO regulatory decisions.
+
+    Marks redundant cross-list / cross-document copies with `record_validity = 'duplicate_extraction'`
+    and `parent_decision_id = <primary_id>` while preserving original rows and provenance, and
+    backfilling missing non-empty metadata (e.g. indication, strength, dosage_form) onto primary.
+    Never deduplicates records with differing canonical drugs, approval dates, manufacturers,
+    application numbers, dosage forms, or numeric strengths.
+    """
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT d.id, d.document_id, c.code AS committee_code, d.canonical_drug_id,
+                   d.drug_name, d.meeting_date, d.strength, d.dosage_form, d.route,
+                   d.release_characteristics, d.indication, d.manufacturer_id,
+                   d.application_number, d.exact_recommendation, d.verification_status,
+                   doc.local_pdf_path
+            FROM decisions d
+            LEFT JOIN committees c ON c.id = d.committee_id
+            LEFT JOIN documents doc ON doc.id = d.document_id
+            WHERE COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'
+            """
+        ).fetchall()
+    ]
+
+    # Group 1: Official APPROVED_DRUGS duplicates across yearly PDFs, compilations & Drugs@CDSCO
+    app_groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    other_groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+
+    for r in rows:
+        comm = r.get("committee_code") or ""
+        cid = r.get("canonical_drug_id")
+        dt = (r.get("meeting_date") or "").strip()
+        mid = r.get("manufacturer_id") or 0
+        app_no = norm_text(r.get("application_number") or "")
+        if comm == "APPROVED_DRUGS" and cid and dt:
+            fk = _canon_dedup_form(r.get("dosage_form"))
+            ds = _dedup_dose_signature(r.get("strength"), r.get("drug_name"))
+            app_groups[(int(cid), dt, int(mid), app_no, fk, ds)].append(r)
+        else:
+            rec_head = norm_text(r.get("exact_recommendation") or "")[:180]
+            if not rec_head or rec_head == "recommendation text unavailable.":
+                continue
+            key = (
+                comm,
+                int(cid) if cid else 0,
+                dt,
+                int(mid),
+                app_no,
+                norm_text(r.get("strength") or "") if comm == "BANNED_DRUGS" else "",
+                norm_text(r.get("drug_name") or "") if (not cid or comm == "BANNED_DRUGS") else "",
+                rec_head,
+            )
+            other_groups[key].append(r)
+
+    marked_app = 0
+    marked_other = 0
+    affected_drug_ids: set[int] = set()
+
+    def _apply_group_dedup(grp: list[dict[str, Any]], reason_label: str) -> int:
+        ranked = sorted(grp, key=_primary_richness_score, reverse=True)
+        primary = ranked[0]
+        pid = int(primary["id"])
+        prim_ind = (primary.get("indication") or "").strip()
+        prim_str = (primary.get("strength") or "").strip()
+        prim_form = (primary.get("dosage_form") or "").strip()
+        prim_route = (primary.get("route") or "").strip()
+        prim_rel = (primary.get("release_characteristics") or "").strip()
+
+        dups_cnt = 0
+        for dup in ranked[1:]:
+            if dup.get("verification_status") == "Manually Corrected":
+                continue
+            did_num = int(dup["id"])
+            if primary.get("verification_status") != "Manually Corrected":
+                if not prim_ind and (dup.get("indication") or "").strip():
+                    prim_ind = str(dup["indication"]).strip()
+                if not prim_str and (dup.get("strength") or "").strip():
+                    prim_str = str(dup["strength"]).strip()
+                if not prim_form and (dup.get("dosage_form") or "").strip():
+                    prim_form = str(dup["dosage_form"]).strip()
+                if not prim_route and (dup.get("route") or "").strip():
+                    prim_route = str(dup["route"]).strip()
+                if not prim_rel and (dup.get("release_characteristics") or "").strip():
+                    prim_rel = str(dup["release_characteristics"]).strip()
+
+            conn.execute(
+                """
+                UPDATE decisions
+                SET record_validity = 'duplicate_extraction',
+                    parent_decision_id = ?,
+                    recovery_classification = 'duplicate_extraction',
+                    recovery_reason = ?,
+                    updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (pid, f"{reason_label} (primary decision {pid}).", did_num),
+            )
+            dups_cnt += 1
+            if dup.get("canonical_drug_id"):
+                affected_drug_ids.add(int(dup["canonical_drug_id"]))
+
+        if dups_cnt > 0 and primary.get("verification_status") != "Manually Corrected":
+            conn.execute(
+                """
+                UPDATE decisions
+                SET indication = COALESCE(NULLIF(indication, ''), ?),
+                    strength = COALESCE(NULLIF(strength, ''), ?),
+                    dosage_form = COALESCE(NULLIF(dosage_form, ''), ?),
+                    route = COALESCE(NULLIF(route, ''), ?),
+                    release_characteristics = COALESCE(NULLIF(release_characteristics, ''), ?),
+                    updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (
+                    prim_ind or None,
+                    prim_str or None,
+                    prim_form or None,
+                    prim_route or None,
+                    prim_rel or None,
+                    pid,
+                ),
+            )
+            if primary.get("canonical_drug_id"):
+                affected_drug_ids.add(int(primary["canonical_drug_id"]))
+        return dups_cnt
+
+    for grp in app_groups.values():
+        if len(grp) > 1:
+            marked_app += _apply_group_dedup(
+                grp, "Duplicate approval record across overlapping CDSCO Approved New Drugs lists"
+            )
+
+    for grp in other_groups.values():
+        if len(grp) > 1:
+            marked_other += _apply_group_dedup(
+                grp, "Duplicate regulatory record across overlapping CDSCO source documents"
+            )
+
+    if refresh_drugs and affected_drug_ids:
+        for drug_id in affected_drug_ids:
+            refresh_single_drug_summary(conn, drug_id)
+
+    return {
+        "approved_drugs_deduped": marked_app,
+        "other_committee_deduped": marked_other,
+        "total_deduped": marked_app + marked_other,
+        "affected_canonical_drugs": len(affected_drug_ids),
+    }
 
 
 def run_v4_reconciliation(db: DatabaseManager) -> dict[str, Any]:
@@ -510,6 +737,8 @@ def run_v4_reconciliation(db: DatabaseManager) -> dict[str, Any]:
                 "UPDATE documents SET intended_use_summary = ? WHERE id = ?",
                 (compute_document_intended_use_summary(cats), doc_id),
             )
+
+        summary["deduplication"] = deduplicate_decisions(conn, refresh_drugs=False)
 
         # ------------------------------------------------------------------
         # 3 & 4. Update Canonical Drugs, Status Assessments, Aliases & Doc Links

@@ -238,6 +238,7 @@ def list_all_approval_evidence(
 ) -> dict[str, Any]:
     """Scan all indexed decisions and return every record with Official CDSCO Approved New Drug, Phase IV/PMS, or Phase III Cleared evidence."""
     where = [
+        "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'",
         "UPPER(COALESCE(c.code,'')) NOT IN ('BANNED_DRUGS', 'REGULATORY_RESTRICTIONS')",
         "d.decision_classification NOT IN ('Not Recommended', 'Clinical Trial Not Recommended', 'Prohibition Recommended', 'Banned / Prohibited (Sec. 26A)', 'Restricted / Regulated', 'Safety / ADR Label Update', 'Deferred', 'Additional Data Requested', 'Revised Protocol Requested', 'Further Review Required', 'Referred to Another Committee')",
         """(

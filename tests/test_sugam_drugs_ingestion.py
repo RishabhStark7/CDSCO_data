@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backend.drug_intelligence.canonicalizer import CanonicalIngredientResolver
+from backend.drug_intelligence.v4_reconciler import deduplicate_decisions
 from backend.updates.worker import UpdateWorker
 from scraper.discovery import CDSCODiscoveryClient
 from scraper.downloader import validate_official_cdsco_url
@@ -157,3 +158,106 @@ def test_sync_sugam_approved_drugs_idempotent(temp_db, monkeypatch):
         assert gad["regulatory_scope_type"] == "Official Marketing Approval"
         assert sel["intended_use_category"] == "VETERINARY"
         assert sel["regulatory_scope_type"] == "Official Marketing Approval"
+
+
+def test_cross_source_deduplication_preserves_distinct_and_backfills(temp_db, monkeypatch):
+    # Seed a PDF approval for Loratidine 10mg Tablet without indication, plus two distinct strengths/forms on same date
+    worker = UpdateWorker(temp_db)
+    with temp_db.transaction() as conn:
+        doc_id, doc_uid, _ = worker.repo.upsert_document(
+            conn,
+            {
+                "title": "LIST OF NEW DRUGS APPROVED 1991_2000",
+                "committee_code": "APPROVED_DRUGS",
+                "committee_name": "CDSCO Approved New Drugs",
+                "source_url": "https://cdsco.gov.in/test_1991_2000.pdf",
+                "local_pdf_path": "sample_pdfs/fake.pdf",
+                "processing_status": "extracted",
+            },
+        )
+        worker.repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "APPROVED_DRUGS",
+                "committee_name": "CDSCO Approved New Drugs",
+                "meeting_date": "1992-06-19",
+                "drug_name": "Loratidine 10mg Tablet",
+                "ingredients": [{"canonical": "Loratidine", "raw": "Loratidine", "is_salt_form": False}],
+                "active_ingredients_text": "Loratidine",
+                "strength": "10mg",
+                "dosage_form": "Tablet",
+                "exact_recommendation": "Official CDSCO Approval Record (Single Salt).",
+                "decision_classification": "Approval Recommended",
+                "verified_regulatory_status": "Officially Approved by CDSCO (New Drugs Division)",
+                "verification_status": "Verified",
+            },
+        )
+        # Distinct higher strength (20mg Tablet) must NOT be deduplicated against 10mg Tablet
+        worker.repo.upsert_decision(
+            conn,
+            doc_id,
+            doc_uid,
+            {
+                "committee_code": "APPROVED_DRUGS",
+                "committee_name": "CDSCO Approved New Drugs",
+                "meeting_date": "1992-06-19",
+                "drug_name": "Loratidine 20mg Tablet",
+                "ingredients": [{"canonical": "Loratidine", "raw": "Loratidine", "is_salt_form": False}],
+                "active_ingredients_text": "Loratidine",
+                "strength": "20mg",
+                "dosage_form": "Tablet",
+                "exact_recommendation": "Official CDSCO Approval Record (Single Salt). 20mg.",
+                "decision_classification": "Approval Recommended",
+                "verified_regulatory_status": "Officially Approved by CDSCO (New Drugs Division)",
+                "verification_status": "Verified",
+            },
+        )
+
+    # Now sync overlapping SUGAM entry for Loratidine tablets (10mg) WITH an indication
+    monkeypatch.setattr(
+        CDSCODiscoveryClient,
+        "discover_sugam_approved_drugs",
+        lambda self, client=None: {
+            "entries": [
+                {
+                    "sno": "99",
+                    "drug_name": "Loratidine tablets",
+                    "strength": "Each tablet contains; loratidine 10mg.",
+                    "indication": "Allergic rhinitis",
+                    "date_raw": "19.06.92",
+                    "approval_date": "1992-06-19",
+                    "source_url": "https://cdscoonline.gov.in/CDSCO/Drugs",
+                    "source_page_url": "https://cdscoonline.gov.in/CDSCO/soam/drug_data.jsp",
+                }
+            ],
+            "latest_date": "1992-06-19",
+            "oldest_date": "1992-06-19",
+            "inaccessible_urls": [],
+        },
+    )
+
+    res = worker.sync_sugam_approved_drugs()
+    assert res["deduplicated"]["approved_drugs_deduped"] == 1
+
+    with temp_db.read_connection() as conn:
+        genuine = conn.execute(
+            "SELECT id, strength, indication, record_validity FROM decisions WHERE COALESCE(record_validity, 'genuine_decision') = 'genuine_decision' ORDER BY id"
+        ).fetchall()
+        dups = conn.execute(
+            "SELECT id, parent_decision_id, record_validity FROM decisions WHERE record_validity = 'duplicate_extraction'"
+        ).fetchall()
+        drug_row = conn.execute(
+            "SELECT total_records, official_approval_count FROM drugs WHERE LOWER(canonical_name) = 'loratidine'"
+        ).fetchone()
+        # Run second dedup pass -> must be idempotent (0)
+        res2 = deduplicate_decisions(conn, refresh_drugs=False)
+
+    assert len(genuine) == 2  # 10mg Tablet + 20mg Tablet preserved separately
+    assert len(dups) == 1
+    assert genuine[0]["indication"] == "Allergic rhinitis"  # Backfilled from duplicate onto PDF-backed primary
+    assert dups[0]["parent_decision_id"] == genuine[0]["id"]
+    assert drug_row["total_records"] == 2
+    assert drug_row["official_approval_count"] == 2
+    assert res2["total_deduped"] == 0

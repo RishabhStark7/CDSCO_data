@@ -542,6 +542,7 @@ def refresh_single_drug_summary(conn: sqlite3.Connection, drug_id: int) -> dict[
         LEFT JOIN committees c ON c.id = d.committee_id
         LEFT JOIN manufacturers m ON m.id = d.manufacturer_id
         WHERE d.canonical_drug_id = ?
+          AND COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'
         """,
         (drug_id,),
     ).fetchall()

@@ -773,7 +773,10 @@ class UnifiedSearchService:
         drug_id: int,
         filters: dict[str, str | None],
     ) -> list[dict[str, Any]]:
-        where = ["(d.canonical_drug_id = ? OR (d.canonical_drug_id IS NULL AND d.drug_id = ?))"]
+        where = [
+            "(d.canonical_drug_id = ? OR (d.canonical_drug_id IS NULL AND d.drug_id = ?))",
+            "COALESCE(d.record_validity, 'genuine_decision') = 'genuine_decision'",
+        ]
         params: list[Any] = [drug_id, drug_id]
 
         iu_c, iu_p = self._intended_use_clause(filters.get("intended_use"))
