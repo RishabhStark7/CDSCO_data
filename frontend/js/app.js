@@ -3,6 +3,7 @@
 window.CDSCOApp = (() => {
   const esc = window.CDSCOCharts.esc;
   let currentView = "overview";
+  let navSeq = 0;
   let pollHandle = null;
   let lastBannerMsg = "";
 
@@ -98,6 +99,7 @@ window.CDSCOApp = (() => {
   }
 
   async function navigate(viewName, opts = {}) {
+    const myNavSeq = ++navSeq;
     if (!VIEW_META[viewName]) viewName = "overview";
     currentView = viewName;
 
@@ -130,7 +132,10 @@ window.CDSCOApp = (() => {
     });
     document.getElementById("sidebar").classList.remove("open");
 
-    const container = document.getElementById("viewContainer");
+    const rootContainer = document.getElementById("viewContainer");
+    const container = document.createElement("div");
+    container.setAttribute("data-nav-seq", String(myNavSeq));
+    if (rootContainer) rootContainer.replaceChildren(container);
     window.scrollTo({ top: 0, behavior: "instant" });
 
     try {
@@ -146,7 +151,9 @@ window.CDSCOApp = (() => {
         await viewMod.render(container);
       }
     } catch (err) {
-      container.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+      if (myNavSeq === navSeq) {
+        container.innerHTML = `<div class="alert alert-danger">${esc(err.message)}</div>`;
+      }
     }
   }
 

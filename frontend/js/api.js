@@ -2,10 +2,45 @@
 
 window.CDSCOApi = (() => {
   async function request(path, options = {}) {
-    const res = await fetch(path, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options,
-    });
+    const { timeoutMs = 25000, signal: extSignal, headers: extHeaders, ...fetchOpts } = options || {};
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timedOut = false;
+    let timer = null;
+    const onExtAbort = () => {
+      if (ctrl) ctrl.abort();
+    };
+    if (extSignal && ctrl) {
+      if (extSignal.aborted) {
+        ctrl.abort();
+      } else {
+        extSignal.addEventListener("abort", onExtAbort, { once: true });
+      }
+    }
+    if (ctrl && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs);
+    }
+
+    let res;
+    try {
+      res = await fetch(path, {
+        headers: { "Content-Type": "application/json", ...(extHeaders || {}) },
+        ...fetchOpts,
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+    } catch (err) {
+      if (timedOut) {
+        const toErr = new Error("Search timed out while the regulatory database was busy. Please retry.");
+        toErr.isTimeout = true;
+        throw toErr;
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (extSignal && ctrl) extSignal.removeEventListener("abort", onExtAbort);
+    }
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;
       try {
@@ -31,15 +66,16 @@ window.CDSCOApi = (() => {
     getOverview: () => request("/api/overview"),
     getOverviewInsights: (window = "30d") => request(`/api/overview/insights${qs({ window })}`),
     getCharts: () => request("/api/charts"),
-    getFilterOptions: () => request("/api/filters/options"),
-    search: (params) => request(`/api/search${qs(params)}`),
-    searchDrugs: (params) => request(`/api/search/drugs${qs(params)}`),
+    getFilterOptions: (opts = {}) => request("/api/filters/options", { timeoutMs: 6000, ...opts }),
+    search: (params, opts = {}) => request(`/api/search${qs(params)}`, { timeoutMs: 25000, ...opts }),
+    searchDrugs: (params, opts = {}) => request(`/api/search/drugs${qs(params)}`, { timeoutMs: 25000, ...opts }),
     getDrugsAZ: (params) => request(`/api/drugs/az${qs(params)}`),
     getDrugMonograph: (drugId, params = {}) =>
       request(`/api/drugs/${encodeURIComponent(drugId)}${qs(params)}`),
     exportDrugUrl: (drugId, format = "xlsx", params = {}) =>
       `/api/drugs/${encodeURIComponent(drugId)}/export/${format}${qs(params)}`,
-    autocomplete: (q, category = "all") => request(`/api/autocomplete${qs({ q, category })}`),
+    autocomplete: (q, category = "all", opts = {}) =>
+      request(`/api/autocomplete${qs({ q, category })}`, { timeoutMs: 6000, ...opts }),
     getDecision: (id) => request(`/api/decisions/${id}`),
     correctDecision: (id, payload) =>
       request(`/api/decisions/${id}/correct`, { method: "PATCH", body: JSON.stringify(payload) }),
@@ -69,6 +105,7 @@ window.CDSCOApi = (() => {
     askChat: (question, confirm_normalized = false, use_llm = true, signal = null, extra = {}) =>
       request("/api/chat", {
         method: "POST",
+        timeoutMs: 90000,
         body: JSON.stringify({
           question,
           confirm_normalized,

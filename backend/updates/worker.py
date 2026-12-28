@@ -4,6 +4,8 @@ followed by fast incremental-only refreshes on subsequent launches.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import socket
 import threading
@@ -256,9 +258,15 @@ class UpdateWorker:
         return counts
 
     def get_status(self) -> dict[str, Any]:
-        self._refresh_archive_counters()
         with self._lock:
-            return dict(self._state)
+            is_running = self._state.get("status") == "running"
+            snap = dict(self._state)
+        # Avoid hammering SQLite with 6 COUNT(*) queries on every 5s poll while background sync/write runs
+        if not is_running or snap.get("total_discovered", 0) == 0:
+            self._refresh_archive_counters()
+            with self._lock:
+                snap = dict(self._state)
+        return snap
 
     def _set_state(self, **kwargs: Any) -> None:
         with self._lock:
@@ -1156,31 +1164,57 @@ class UpdateWorker:
             adr_added = 0
             adr_updated = 0
             if adr_entries:
-                latest_adr_date = max((e["release_date"] for e in adr_entries if e.get("release_date")), default=None)
-                adr_doc_meta = {
-                    "title": "CDSCO Adverse Drug Reaction (ADR) Safety Notifications Portal",
-                    "committee_code": "REGULATORY_RESTRICTIONS",
-                    "committee_name": "CDSCO Regulatory Restrictions & Safety Alerts",
-                    "subdivision_name": "ADR Safety Label Update",
-                    "meeting_date": latest_adr_date,
-                    "publication_date": latest_adr_date,
-                    "source_url": DEFAULT_CDSCO_ADR_URL,
-                    "source_page_url": DEFAULT_CDSCO_ADR_URL,
-                    "data_layer": "local_extracted",
-                    "verification_status": "Verified",
-                    "processing_status": "extracted",
-                    "extracted_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                }
-                adr_doc_id, adr_doc_uid, _ = self.repo.upsert_document(conn, adr_doc_meta)
-                for entry in adr_entries:
-                    dec = build_adr_safety_decision(entry)
-                    dec["data_layer"] = "local_extracted"
-                    _, _, is_new = self.repo.upsert_decision(conn, adr_doc_id, adr_doc_uid, dec)
-                    if is_new:
-                        adr_added += 1
-                    else:
-                        adr_updated += 1
-                self.repo.refresh_document_decision_count(conn, adr_doc_id)
+                adr_hash = hashlib.sha256(
+                    json.dumps(
+                        [(e.get("sno"), e.get("drug_name"), e.get("adr_detected"), e.get("release_date")) for e in adr_entries],
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                ).hexdigest()
+                existing_adr_doc = conn.execute(
+                    "SELECT id, decision_count FROM documents WHERE source_url = ?",
+                    (DEFAULT_CDSCO_ADR_URL,),
+                ).fetchone()
+                prev_adr_hash = self._get_pref("adr_entries_last_sha256", "")
+                if (
+                    existing_adr_doc
+                    and int(existing_adr_doc["decision_count"] or 0) >= len(adr_entries)
+                    and prev_adr_hash == adr_hash
+                ):
+                    logger.info("ADR safety alerts unchanged (%d entries); skipping redundant DB writes.", len(adr_entries))
+                else:
+                    latest_adr_date = max((e["release_date"] for e in adr_entries if e.get("release_date")), default=None)
+                    adr_doc_meta = {
+                        "title": "CDSCO Adverse Drug Reaction (ADR) Safety Notifications Portal",
+                        "committee_code": "REGULATORY_RESTRICTIONS",
+                        "committee_name": "CDSCO Regulatory Restrictions & Safety Alerts",
+                        "subdivision_name": "ADR Safety Label Update",
+                        "meeting_date": latest_adr_date,
+                        "publication_date": latest_adr_date,
+                        "source_url": DEFAULT_CDSCO_ADR_URL,
+                        "source_page_url": DEFAULT_CDSCO_ADR_URL,
+                        "data_layer": "local_extracted",
+                        "verification_status": "Verified",
+                        "processing_status": "extracted",
+                        "extracted_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    adr_doc_id, adr_doc_uid, _ = self.repo.upsert_document(conn, adr_doc_meta)
+                    for entry in adr_entries:
+                        dec = build_adr_safety_decision(entry)
+                        dec["data_layer"] = "local_extracted"
+                        _, _, is_new = self.repo.upsert_decision(conn, adr_doc_id, adr_doc_uid, dec)
+                        if is_new:
+                            adr_added += 1
+                        else:
+                            adr_updated += 1
+                    self.repo.refresh_document_decision_count(conn, adr_doc_id)
+                    conn.execute(
+                        """
+                        INSERT INTO user_preferences (key, value, updated_at)
+                        VALUES ('adr_entries_last_sha256', ?, datetime('now'))
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+                        """,
+                        (adr_hash,),
+                    )
 
         self._refresh_archive_counters()
 
@@ -1291,6 +1325,42 @@ class UpdateWorker:
                 "inaccessible_urls": discovered.get("inaccessible_urls") or [],
             }
 
+        sugam_hash = hashlib.sha256(
+            json.dumps(
+                [(e.get("sno"), e.get("drug_name"), e.get("strength"), e.get("indication"), e.get("date_raw")) for e in entries],
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        prev_hash = self._get_pref("sugam_drugs_last_sha256", "")
+        with self.db.read_connection() as conn:
+            existing_doc = conn.execute(
+                "SELECT id, decision_count FROM documents WHERE source_url = ?",
+                (DEFAULT_CDSCO_SUGAM_DRUGS_URL,),
+            ).fetchone()
+            existing_uids = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT stable_uid FROM decisions WHERE document_id = ?",
+                    (existing_doc["id"],),
+                ).fetchall()
+            } if existing_doc else set()
+
+        if (
+            existing_doc
+            and int(existing_doc["decision_count"] or 0) >= len(entries)
+            and len(existing_uids) >= len(entries)
+            and prev_hash == sugam_hash
+        ):
+            logger.info("Drugs@CDSCO portal unchanged (%d entries); skipping redundant DB writes.", len(entries))
+            return {
+                "entries_discovered": len(entries),
+                "decisions_added": 0,
+                "decisions_updated": 0,
+                "skipped_unchanged": True,
+                "latest_date": discovered.get("latest_date"),
+                "inaccessible_urls": discovered.get("inaccessible_urls") or [],
+            }
+
         latest_date = discovered.get("latest_date")
         doc_meta = {
             "title": "Drugs@CDSCO — New Drugs Approved by CDSCO (SUGAM Portal)",
@@ -1309,6 +1379,7 @@ class UpdateWorker:
 
         added = 0
         updated = 0
+        dedup_stats: dict[str, int] = {"total_deduped": 0}
         with self.db.transaction() as conn:
             self.repo.get_or_create_committee(
                 conn,
@@ -1322,15 +1393,28 @@ class UpdateWorker:
             for entry in entries:
                 dec = build_sugam_approved_drug_decision(entry)
                 dec["data_layer"] = "local_extracted"
+                # Fast path during incremental runs: skip entries whose deterministic UID is already indexed
+                if existing_uids and dec.get("stable_uid") in existing_uids:
+                    continue
                 _, _, is_new = self.repo.upsert_decision(conn, doc_id, doc_uid, dec, resolver=resolver)
                 if is_new:
                     added += 1
                 else:
                     updated += 1
-            self.repo.refresh_document_decision_count(conn, doc_id)
-            dedup_stats = deduplicate_decisions(conn, refresh_drugs=True)
+            if added or updated:
+                self.repo.refresh_document_decision_count(conn, doc_id)
+                dedup_stats = deduplicate_decisions(conn, refresh_drugs=True)
+            conn.execute(
+                """
+                INSERT INTO user_preferences (key, value, updated_at)
+                VALUES ('sugam_drugs_last_sha256', ?, datetime('now'))
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+                """,
+                (sugam_hash,),
+            )
 
-        self.db.rebuild_fts_indexes()
+        if added or updated:
+            self.db.rebuild_fts_indexes()
         self._refresh_archive_counters()
         return {
             "entries_discovered": len(entries),

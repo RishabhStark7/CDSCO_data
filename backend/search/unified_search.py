@@ -549,12 +549,18 @@ class UnifiedSearchService:
             and not parse_pharmaceutical_entity(clean_q).get("dosage_form")
             and not parse_pharmaceutical_entity(clean_q).get("strength")
         ):
-            # Check if EVERY word individually resolves as a distinct active ingredient (exact/synonym/fuzzy)
+            # Check if EVERY word individually resolves as a distinct active ingredient (exact/synonym/fuzzy),
+            # OR if at least one word resolves cleanly as an ingredient while remaining tokens are alphabetic
+            # chemical-name candidates (e.g. "ketoconazole climbazole") -> invoke strict FDC guard cleanly!
             word_res = [self._resolve_single_token(w, vocab, resolver) for w in words]
             if all(r.resolved_name is not None and r.match_stage in ("exact", "synonym", "spelling", "chemical_form", "fuzzy") for r in word_res):
                 unique_keys = {r.normalized_key for r in word_res}
                 if len(unique_keys) == len(words):
                     return words, True
+            resolved_clean = [r for r in word_res if r.resolved_name is not None and r.match_stage in ("exact", "synonym", "spelling", "chemical_form")]
+            alpha_words = [w for w in words if re.match(r"^[A-Za-z][A-Za-z0-9\-]{3,}$", w)]
+            if resolved_clean and len(alpha_words) == len(words):
+                return words, True
 
         return [clean_q], False
 
@@ -1119,9 +1125,19 @@ class UnifiedSearchService:
                         did_you_mean.append(cand)
 
             # STRICT FDC GUARD (Section 6): If multi-ingredient query has ANY unresolved or ambiguous ingredient,
-            # NEVER silently drop it! Ask user to clarify the unresolved ingredient.
+            # NEVER silently drop it! Ask user to clarify the unresolved ingredient and offer resolved entities in Did You Mean.
             if is_fdc_query and (unresolved_tokens or ambiguous_tokens):
                 unresolved_names = [t.raw_token for t in (unresolved_tokens + ambiguous_tokens)]
+                for tr_ok in resolved_tokens:
+                    if tr_ok.resolved_name and tr_ok.normalized_key:
+                        if not any(d.get("normalized_key") == tr_ok.normalized_key for d in did_you_mean):
+                            did_you_mean.insert(
+                                0,
+                                {
+                                    "canonical_name": tr_ok.resolved_name,
+                                    "normalized_key": tr_ok.normalized_key,
+                                },
+                            )
                 ext = build_external_search_links(clean_q)
                 msg = (
                     f"Could not resolve ingredient(s): {', '.join(unresolved_names)}. "

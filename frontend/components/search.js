@@ -6,6 +6,9 @@ window.SearchView = (() => {
   let activeTab = "drugs"; // drugs (default) | records | az
   let filtersOpen = false;
   let azState = { letter: "", q: "", drug_type: "all", intended_use: "all", sort: "alpha" };
+  let cachedFilterOpts = null;
+  let activeSearchAbort = null;
+  let activeAcAbort = null;
 
   let lastState = {
     query: "",
@@ -191,10 +194,14 @@ window.SearchView = (() => {
     if (initial && initial.tab) activeTab = initial.tab;
     if (initial && initial.filters) Object.assign(lastState, initial.filters);
 
-    let opts = { committees: [], subdivisions: [], classifications: [] };
-    try {
-      opts = await CDSCOApi.getFilterOptions();
-    } catch (_) {}
+    let opts = cachedFilterOpts || { committees: [], subdivisions: [], classifications: [] };
+    if (!cachedFilterOpts) {
+      try {
+        opts = await CDSCOApi.getFilterOptions();
+        cachedFilterOpts = opts;
+      } catch (_) {}
+    }
+    if (!container.isConnected && container.id !== "viewContainer") return;
 
     container.innerHTML = `
       <div class="stack">
@@ -374,7 +381,9 @@ window.SearchView = (() => {
         }
         acTimer = setTimeout(async () => {
           try {
-            const res = await CDSCOApi.autocomplete(val, "all");
+            if (activeAcAbort) activeAcAbort.abort();
+            activeAcAbort = new AbortController();
+            const res = await CDSCOApi.autocomplete(val, "all", { signal: activeAcAbort.signal });
             acItems = (res.suggestions || []).slice(0, 10);
             acActiveIdx = -1;
             if (!acItems.length) {
@@ -483,6 +492,10 @@ window.SearchView = (() => {
 
     async function runSearch(confirmNormalized = false) {
       const reqId = ++searchSeq;
+      if (activeSearchAbort) activeSearchAbort.abort();
+      const searchCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      activeSearchAbort = searchCtrl;
+
       readControlValues();
       const params = {
         q: lastState.query,
@@ -510,8 +523,9 @@ window.SearchView = (() => {
       metaArea.innerHTML = "";
 
       try {
+        const reqOpts = searchCtrl ? { signal: searchCtrl.signal, timeoutMs: 25000 } : { timeoutMs: 25000 };
         if (activeTab === "drugs") {
-          const data = await CDSCOApi.searchDrugs({ ...params, limit: 150 });
+          const data = await CDSCOApi.searchDrugs({ ...params, limit: 150 }, reqOpts);
           if (reqId !== searchSeq) return;
           if (data.requires_confirmation) {
             renderConfirmationGate(data);
@@ -520,7 +534,7 @@ window.SearchView = (() => {
           renderUnifiedSearchResults(data);
         } else {
           const recSort = lastState.sort === "oldest" ? "oldest" : "newest";
-          const data = await CDSCOApi.search({ ...params, sort: recSort, limit: 150 });
+          const data = await CDSCOApi.search({ ...params, sort: recSort, limit: 150 }, reqOpts);
           if (reqId !== searchSeq) return;
           if (data.requires_confirmation) {
             renderConfirmationGate(data);
@@ -529,15 +543,18 @@ window.SearchView = (() => {
           renderRecordSearchResults(data);
         }
       } catch (err) {
-        if (reqId !== searchSeq) return;
+        if (reqId !== searchSeq || (err && err.name === "AbortError" && !err.isTimeout)) return;
         const extLinks = {
           google_search: { url: `https://www.google.com/search?q=${encodeURIComponent(`CDSCO ${lastState.query || ""}`)}` },
           cdsco_search: { url: `https://www.google.com/search?q=${encodeURIComponent(`site:cdsco.gov.in ${lastState.query || ""}`)}` },
         };
+        const errTitle = err && err.isTimeout
+          ? "Search request timed out while waiting for the local database."
+          : "Search could not be completed due to a technical error. Please retry.";
         resultsArea.innerHTML = `
           <div class="card card-compact">
             <div class="alert alert-danger" style="margin-bottom:12px;">
-              <strong>Search could not be completed due to a technical error. Please retry.</strong>
+              <strong>${esc(errTitle)}</strong>
             </div>
             <div class="row-wrap" style="gap:8px;">
               <button class="btn btn-primary btn-sm" id="retrySearchBtn">Retry search</button>

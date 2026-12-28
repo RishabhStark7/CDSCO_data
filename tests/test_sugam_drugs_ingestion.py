@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from backend.drug_intelligence.canonicalizer import CanonicalIngredientResolver
 from backend.drug_intelligence.v4_reconciler import deduplicate_decisions
+from backend.search.unified_search import UnifiedSearchService
 from backend.updates.worker import UpdateWorker
 from scraper.discovery import CDSCODiscoveryClient
 from scraper.downloader import validate_official_cdsco_url
@@ -145,7 +146,8 @@ def test_sync_sugam_approved_drugs_idempotent(temp_db, monkeypatch):
 
     res2 = worker.sync_sugam_approved_drugs()
     assert res2["decisions_added"] == 0
-    assert res2["decisions_updated"] == 2
+    assert res2["decisions_updated"] == 0
+    assert res2.get("skipped_unchanged") is True
 
     with temp_db.read_connection() as conn:
         gad = conn.execute(
@@ -261,3 +263,40 @@ def test_cross_source_deduplication_preserves_distinct_and_backfills(temp_db, mo
     assert drug_row["total_records"] == 2
     assert drug_row["official_approval_count"] == 2
     assert res2["total_deduped"] == 0
+
+
+def test_sugam_unchanged_fast_skip_and_partial_fdc_feedback(temp_db, monkeypatch):
+    mock_entries = [
+        {
+            "sno": "1",
+            "drug_name": "Ketoconazole tablets 200mg",
+            "strength": "200mg",
+            "indication": "Fungal infections",
+            "date_raw": "01.02.95",
+            "approval_date": "1995-02-01",
+            "source_url": "https://cdscoonline.gov.in/CDSCO/Drugs",
+            "source_page_url": "https://cdscoonline.gov.in/CDSCO/soam/drug_data.jsp",
+        }
+    ]
+    monkeypatch.setattr(
+        CDSCODiscoveryClient,
+        "discover_sugam_approved_drugs",
+        lambda self, client=None: {
+            "entries": mock_entries,
+            "latest_date": "1995-02-01",
+            "oldest_date": "1995-02-01",
+            "inaccessible_urls": [],
+        },
+    )
+    worker = UpdateWorker(temp_db)
+    first = worker.sync_sugam_approved_drugs()
+    assert first["decisions_added"] == 1
+    second = worker.sync_sugam_approved_drugs()
+    assert second.get("skipped_unchanged") is True
+    assert second["decisions_added"] == 0
+
+    svc = UnifiedSearchService(temp_db)
+    res = svc.search_unified("ketoconazole climbazole")
+    assert res["exact_drugs"] == []
+    assert "climbazole" in [u.lower() for u in (res.get("unresolved_ingredients") or [])]
+    assert any(d["canonical_name"] == "Ketoconazole" for d in (res.get("did_you_mean") or []))
