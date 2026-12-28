@@ -679,5 +679,36 @@ def test_v4_fdc_marketing_approvals_discovery_and_parsing(tmp_path: Path):
     assert any(n.startswith("Acetylcysteine+") for n in names)
     assert any("Sildenafil Citrate" in n for n in names)
 
+    # 5. Biologics / r-DNA 7-column format must not confuse "Name of the firm" with "Name of the Drug"
+    rdna_parsed = ParsedPDF(
+        file_path=tmp_path / "rdna.pdf",
+        file_sha256="rdna123",
+        file_size_bytes=512,
+        page_count=1,
+        is_scanned=False,
+        pages=[
+            ParsedPage(
+                page_number=1,
+                text="",
+                tables=[
+                    [
+                        ["S. No.", "Name of the firm", "Date of Permission", "Permission No. /CDSCO Reference No.", "Name of the Drug", "Indication", "Dosage Form & Strength"],
+                        ["1", "M/s Reliance Life Sciences Pvt. Ltd.", "21-02-2020", "MF/BIO/20/000009", "Omalizumab powder for solution for Injection", "Asthma", "150 mg"],
+                    ]
+                ],
+            )
+        ],
+    )
+    rdna_decs = _extract_approved_new_drugs_decisions(
+        rdna_parsed,
+        {"title": "List of new drugs (r-DNA origin) approved for manufacture and marketing in India (Jan 2020 - Sept 2026)"},
+    )
+    assert len(rdna_decs) == 1
+    assert "Omalizumab" in rdna_decs[0]["drug_name"]
+    assert rdna_decs[0]["manufacturer_name"] == "M/s Reliance Life Sciences Pvt. Ltd."
+    assert rdna_decs[0]["application_number"] == "MF/BIO/20/000009"
+    assert rdna_decs[0]["meeting_date"] == "2020-02-21"
+
+
 
 

@@ -19,9 +19,11 @@ from backend.config import (
     DEFAULT_CDSCO_BASE_URL,
     DEFAULT_CDSCO_CIRCULARS_URL,
     DEFAULT_CDSCO_COMMITTEES_URL,
+    DEFAULT_CDSCO_DCC_DTAB_URL,
     DEFAULT_CDSCO_FDC_MARKETING_APPROVALS_URL,
     DEFAULT_CDSCO_GAZETTE_URL,
     DEFAULT_CDSCO_PUBLIC_NOTICES_URL,
+    DEFAULT_CDSCO_RDNA_APPROVALS_PDF_URL,
 )
 from scraper.normalization import collapse_whitespace, parse_date_to_iso
 
@@ -51,7 +53,21 @@ KNOWN_COMMITTEE_PATHS: dict[str, tuple[str, str]] = {
 
 ADDITIONAL_COMMITTEE_URLS: dict[str, list[str]] = {
     "APPROVED_DRUGS": [DEFAULT_CDSCO_FDC_MARKETING_APPROVALS_URL],
+    "DTAB": [DEFAULT_CDSCO_DCC_DTAB_URL],
 }
+
+# Official standalone CDSCO approval PDFs not listed on HTML index tables
+OFFICIAL_DIRECT_APPROVAL_PDFS: list[dict[str, str]] = [
+    {
+        "title": "List of new drugs (r-DNA origin) approved for manufacture and marketing in India (Jan 2020 - Sept 2026)",
+        "committee_code": "APPROVED_DRUGS",
+        "committee_name": "CDSCO Approved New Drugs",
+        "subdivision_name": "Biologics / r-DNA Approval List",
+        "source_url": DEFAULT_CDSCO_RDNA_APPROVALS_PDF_URL,
+        "source_page_url": "https://cdsco.gov.in/opencms/opencms/en/Approval_new/",
+        "publication_date": "2026-09-30",
+    },
+]
 
 
 @dataclass
@@ -363,6 +379,9 @@ class CDSCODiscoveryClient:
                             )
                             continue
                         docs, subs, next_urls = self.parse_committee_html(resp.text, comm, url)
+                        # On combined DTAB-DCC page, skip DCC rows when fetching for DTAB (and vice versa) if DCC already covers them
+                        if "dcc-dtab-committee" in url.lower() and comm.code == "DTAB":
+                            docs = [d for d in docs if "dcc" not in d.title.lower() or "dtab" in d.title.lower()]
                         result.documents.extend(docs)
                         for s in subs:
                             if s not in comm_subs:
@@ -380,6 +399,28 @@ class CDSCODiscoveryClient:
                         )
 
                     time.sleep(self.request_delay)
+
+                if comm.code == "APPROVED_DRUGS":
+                    existing_urls = {d.source_url for d in result.documents}
+                    for item in OFFICIAL_DIRECT_APPROVAL_PDFS:
+                        if item["source_url"] in existing_urls:
+                            continue
+                        result.documents.append(
+                            DiscoveredDocument(
+                                title=item["title"],
+                                committee_code=item["committee_code"],
+                                committee_name=item["committee_name"],
+                                subdivision_name=item["subdivision_name"],
+                                meeting_date=None,
+                                publication_date=item["publication_date"],
+                                meeting_number=None,
+                                source_url=item["source_url"],
+                                source_page_url=item["source_page_url"],
+                                year=int(item["publication_date"][:4]),
+                            )
+                        )
+                        if item["subdivision_name"] not in comm_subs:
+                            comm_subs.append(item["subdivision_name"])
 
                 result.subdivisions[comm.code] = comm_subs
                 result.coverage_by_committee_year[comm.code] = comm_year_counts

@@ -836,6 +836,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
         "ind": 2,
         "rec": None,
         "mfr": None,
+        "app": None,
         "date": 3,
         "two_col": None,
     }
@@ -846,6 +847,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
         for k in ("fixed dose combination", "fdc", "kokate", "rational", "annexure c", "category 'c'", "category 'd'")
     )
     is_snd_doc = "snd division" in title_low or "subsequent new drug" in title_low
+    is_biologic_doc = any(k in title_low for k in ("r-dna", "rdna", "biological", "biologics"))
 
     def _find_best_header_and_start(tbl: list[list[str]]) -> tuple[list[str] | None, int]:
         for ri in range(min(4, len(tbl))):
@@ -894,17 +896,32 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                 non_empty_hdrs = [h for h in hdrs if h]
                 ncols = len(hdrs)
                 col_sno = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("s.no", "s. no", "sr.", "sr ", "sl.", "sno")) or h in ("sr", "s")), 0)
-                col_drug = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("name of", "drug", "product", "fdc"))), min(1, ncols - 1))
+                col_mfr = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("firm", "manufacturer", "company", "applicant"))), None)
+                col_app = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("permission no", "reference no", "file no", "application no"))), None)
+                col_date = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("date", "noc", "issue", "approv"))), None)
+                excluded_for_drug = {c for c in (col_sno, col_mfr, col_app, col_date) if c is not None}
+                col_drug = next(
+                    (
+                        i
+                        for i, h in enumerate(hdrs)
+                        if i not in excluded_for_drug
+                        and any(k in h for k in ("name of the drug", "name of new drug", "name of drug", "name of fdc", "drug name", "product name", "fdc", "drug"))
+                    ),
+                    None,
+                )
+                if col_drug is None:
+                    col_drug = next(
+                        (i for i, h in enumerate(hdrs) if i not in excluded_for_drug and "name of" in h),
+                        min(1, ncols - 1),
+                    )
                 col_comp = next((i for i, h in enumerate(hdrs) if "composition" in h), None)
                 col_str = next((i for i, h in enumerate(hdrs) if "strength" in h), None)
                 col_form = next((i for i, h in enumerate(hdrs) if "dosage form" in h or h == "form"), None)
                 col_rec = next((i for i, h in enumerate(hdrs) if "final recom" in h or "recommendation" in h), None)
-                col_mfr = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("firm", "manufacturer", "company", "applicant"))), None)
-                col_date = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("date", "noc", "issue", "approv"))), None)
                 col_ind = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("indication", "pharmacological", "category", "use"))), None)
 
                 # If date header existed with merged span next to an empty col, still allow fallback scan below
-                used_cols = {c for c in (col_sno, col_drug, col_comp, col_str, col_form, col_rec, col_mfr, col_date, col_ind) if c is not None}
+                used_cols = {c for c in (col_sno, col_drug, col_comp, col_str, col_form, col_rec, col_mfr, col_app, col_date, col_ind) if c is not None}
                 if col_ind is None and ncols >= 4 and len(non_empty_hdrs) >= 4:
                     for ci in range(ncols):
                         if ci not in used_cols and hdrs[ci]:
@@ -918,6 +935,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                     and col_form is None
                     and col_rec is None
                     and col_mfr is None
+                    and col_app is None
                     and col_date is None
                     and col_ind is None
                 )
@@ -930,6 +948,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                     "ind": col_ind,
                     "rec": col_rec,
                     "mfr": col_mfr,
+                    "app": col_app,
                     "date": col_date,
                     "two_col": 1 if is_two_col_list else None,
                 }
@@ -1040,7 +1059,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                         sno, drug_txt = "", non_empty_row[0]
                     else:
                         sno, drug_txt = _g(col_map["sno"]), _g(col_map["drug"])
-                    str_txt = comp_txt = form_txt = ind_txt = rec_txt = mfr_txt = date_txt = ""
+                    str_txt = comp_txt = form_txt = ind_txt = rec_txt = mfr_txt = app_txt = date_txt = ""
                 else:
                     sno = _g(col_map["sno"])
                     drug_txt = _g(col_map["drug"])
@@ -1050,6 +1069,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                     ind_txt = _g(col_map["ind"])
                     rec_txt = _g(col_map["rec"])
                     mfr_txt = _g(col_map["mfr"])
+                    app_txt = _g(col_map.get("app"))
                     date_txt = _g(col_map["date"])
                     # Recover date from adjacent cell if merged header shifted column index by 1
                     if not date_txt and col_map["date"] is not None:
@@ -1113,6 +1133,8 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                         active["rec_txt"] = f"{active['rec_txt']} {rec_txt}".strip()
                     if mfr_txt and mfr_txt not in active["mfrs"]:
                         active["mfrs"].append(mfr_txt)
+                    if app_txt and not active["app_no"]:
+                        active["app_no"] = app_txt
                     if date_txt and not active["date_txt"]:
                         active["date_txt"] = date_txt
                     page_had_rows = True
@@ -1130,6 +1152,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                     "ind_txt": ind_txt,
                     "rec_txt": rec_txt,
                     "mfrs": [mfr_txt] if mfr_txt else [],
+                    "app_no": app_txt,
                     "date_txt": date_txt or (f"01-01-{section_year}" if section_year else ""),
                     "page": page.page_number,
                 }
@@ -1177,6 +1200,7 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                         "ind_txt": "",
                         "rec_txt": "",
                         "mfrs": [],
+                        "app_no": "",
                         "date_txt": row_date,
                         "page": page.page_number,
                     }
@@ -1205,9 +1229,13 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
         # Determine exact regulatory classification for Kokate / Category D recommendations
         dec_class = "Approval Recommended"
         ver_status = (
-            "Officially Approved by CDSCO (SND Division)"
-            if is_snd_doc
-            else ("Officially Approved by CDSCO (FDC / Rational List)" if is_fdc_list_doc else "Officially Approved by CDSCO (New Drugs Division)")
+            "Officially Approved by CDSCO (Biologics / r-DNA Division)"
+            if is_biologic_doc
+            else (
+                "Officially Approved by CDSCO (SND Division)"
+                if is_snd_doc
+                else ("Officially Approved by CDSCO (FDC / Rational List)" if is_fdc_list_doc else "Officially Approved by CDSCO (New Drugs Division)")
+            )
         )
         final_act = f"Officially Approved by CDSCO ({drug_kind})"
         if rec_note and re.search(r"\bnot\s+recommended\b|\birrational\b|\bbanned\b|\bprohibited\b", rec_note, flags=re.I):
@@ -1235,7 +1263,11 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
 
         subdiv_label = (
             meta.get("subdivision_name")
-            or ("SND Division Approval" if is_snd_doc else ("FDC Approval List" if is_fdc_list_doc else drug_kind))
+            or (
+                "Biologics / r-DNA Approval List"
+                if is_biologic_doc
+                else ("SND Division Approval" if is_snd_doc else ("FDC Approval List" if is_fdc_list_doc else drug_kind))
+            )
         )
 
         dec: dict[str, Any] = {
@@ -1247,8 +1279,12 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
             "meeting_number": None,
             "meeting_title": meta.get("title"),
             "agenda_number": item["sno"] or str(idx),
-            "cdsco_division": "SND Division" if is_snd_doc else ("FDC Division" if is_fdc_list_doc else "New Drugs Division"),
-            "application_number": None,
+            "cdsco_division": (
+                "Biologicals / r-DNA Division"
+                if is_biologic_doc
+                else ("SND Division" if is_snd_doc else ("FDC Division" if is_fdc_list_doc else "New Drugs Division"))
+            ),
+            "application_number": (item.get("app_no") or None),
             "drug_name": parsed_drug["drug_name"],
             "ingredients": parsed_drug["ingredients"],
             "active_ingredients_text": parsed_drug["active_ingredients_text"],
