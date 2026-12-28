@@ -300,3 +300,34 @@ def test_sugam_unchanged_fast_skip_and_partial_fdc_feedback(temp_db, monkeypatch
     assert res["exact_drugs"] == []
     assert "climbazole" in [u.lower() for u in (res.get("unresolved_ingredients") or [])]
     assert any(d["canonical_name"] == "Ketoconazole" for d in (res.get("did_you_mean") or []))
+
+
+def test_inorganic_salts_and_fdc_abbreviations(temp_db):
+    # Simulate a legacy poisoned Sodium Citrate row pointing to bare Sodium
+    with temp_db.transaction() as conn:
+        conn.execute("INSERT OR IGNORE INTO ingredients (canonical_name, normalized_key, is_salt_form) VALUES ('Sodium', 'sodium', 0)")
+        sod_id = conn.execute("SELECT id FROM ingredients WHERE normalized_key = 'sodium'").fetchone()[0]
+        conn.execute(
+            "INSERT OR REPLACE INTO ingredients (canonical_name, normalized_key, base_moiety_id, is_salt_form) VALUES ('Sodium Citrate', 'sodium citrate', ?, 1)",
+            (sod_id,),
+        )
+        resolver = CanonicalIngredientResolver(conn)
+
+        nacl_res = resolver.resolve_decision(
+            {"drug_name": "PCM 250 mg + Phenylepherine HCl 5 mg + Chlorpheniramine maleate 2 mg + NaCl 60 mg + Menthol 1 mg"}
+        )
+        citrate_res = resolver.resolve_decision(
+            {"drug_name": "Paracetamol IP + Phenylepherine HCL IP + Chlorpheniramine Maleate IP + Sodium Citrate IP + Menthol IP"}
+        )
+        cpm_res = resolver.resolve_decision(
+            {"drug_name": "Paracetamol 125 mg + phenylephine 2.5 mg + CPM 1 mg tablets"}
+        )
+        misc_res = resolver.resolve_decision(
+            {"drug_name": "KCl + NaHCO3 + Zn SO4 + MgSO4 + Montelucast + ZPTO"}
+        )
+
+    assert nacl_res.canonical_name == "Chlorpheniramine + Menthol + Paracetamol + Phenylephrine + Sodium Chloride"
+    assert citrate_res.canonical_name == "Chlorpheniramine + Menthol + Paracetamol + Phenylephrine + Sodium Citrate"
+    assert nacl_res.stable_uid != citrate_res.stable_uid
+    assert cpm_res.canonical_name == "Chlorpheniramine + Paracetamol + Phenylephrine"
+    assert misc_res.canonical_name == "Magnesium Sulfate + Montelukast + Potassium Chloride + Sodium Bicarbonate + Zinc Pyrithione + Zinc Sulfate"

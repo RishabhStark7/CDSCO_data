@@ -266,6 +266,39 @@ _BUILTIN_SYNONYMS: dict[str, str] = {
     "oral rehydration salts": "Oral Rehydration Salts",
     "rehydration salts": "Oral Rehydration Salts",
     "ors": "Oral Rehydration Salts",
+    "nacl": "Sodium Chloride",
+    "na cl": "Sodium Chloride",
+    "sodium chloride": "Sodium Chloride",
+    "sod chloride": "Sodium Chloride",
+    "kcl": "Potassium Chloride",
+    "potassium chloride": "Potassium Chloride",
+    "nahco3": "Sodium Bicarbonate",
+    "sodium bicarbonate": "Sodium Bicarbonate",
+    "sod bicarbonate": "Sodium Bicarbonate",
+    "sodium citrate": "Sodium Citrate",
+    "sod citrate": "Sodium Citrate",
+    "potassium acetate": "Potassium Acetate",
+    "ferrous fumarate": "Ferrous Fumarate",
+    "zinc sulphate": "Zinc Sulfate",
+    "zinc sulfate": "Zinc Sulfate",
+    "znso4": "Zinc Sulfate",
+    "zn so4": "Zinc Sulfate",
+    "magnesium sulphate": "Magnesium Sulfate",
+    "magnesium sulfate": "Magnesium Sulfate",
+    "mgso4": "Magnesium Sulfate",
+    "pcm": "Paracetamol",
+    "cpm": "Chlorpheniramine",
+    "phenylephrine": "Phenylephrine",
+    "phenylepherine": "Phenylephrine",
+    "phenylephine": "Phenylephrine",
+    "montelukast": "Montelukast",
+    "montelucast": "Montelukast",
+    "m ontelucast": "Montelukast",
+    "etoricoxib": "Etoricoxib",
+    "et oricoxib": "Etoricoxib",
+    "zinc pyrithione": "Zinc Pyrithione",
+    "zinc pyrithone": "Zinc Pyrithione",
+    "zpto": "Zinc Pyrithione",
     "nafithromycin": "Nafithromycin",
     "vonoprazan": "Vonoprazan",
     "durvalumab": "Durvalumab",
@@ -796,6 +829,17 @@ class CanonicalIngredientResolver:
 
         return token, observed_salt
 
+    def _safe_base_moiety_id(self, rec: dict[str, Any] | None) -> int | None:
+        if not rec or not rec.get("base_moiety_id"):
+            return None
+        base_id = int(rec["base_moiety_id"])
+        base_rec = self._ing_by_id.get(base_id)
+        if not base_rec:
+            return None
+        if norm_text(base_rec["canonical_name"]) in _INORGANIC_BASE_GUARD:
+            return None
+        return base_id
+
     def _resolve_base_ingredient_record(self, raw_token: str) -> tuple[str, int | None, str | None]:
         """Resolve a single raw ingredient token to (canonical_base_name, base_ingredient_id, observed_salt_form)."""
         token, observed_salt = self._clean_pharmaceutical_token(raw_token)
@@ -811,9 +855,11 @@ class CanonicalIngredientResolver:
             canon = _BUILTIN_SYNONYMS[tk_norm]
             c_norm = norm_text(canon)
             cid = self._ing_by_key.get(c_norm) or self._alias_to_ing.get(c_norm)
-            if cid and self._ing_by_id.get(cid, {}).get("base_moiety_id"):
-                cid = int(self._ing_by_id[cid]["base_moiety_id"])
+            safe_base = self._safe_base_moiety_id(self._ing_by_id.get(cid) if cid else None)
+            if safe_base is not None:
+                cid = safe_base
                 canon = self._ing_by_id[cid]["canonical_name"]
+                canon = _BUILTIN_SYNONYMS.get(norm_text(canon), canon)
             return canon, cid, observed_salt
 
         # 2. Direct DB validated alias or ingredient lookup -> walk to base_moiety_id
@@ -821,13 +867,14 @@ class CanonicalIngredientResolver:
         if iid is not None:
             rec = self._ing_by_id.get(iid)
             if rec:
-                if rec.get("base_moiety_id"):
-                    base_id = int(rec["base_moiety_id"])
-                    base_rec = self._ing_by_id.get(base_id)
+                safe_base = self._safe_base_moiety_id(rec)
+                if safe_base is not None:
+                    base_rec = self._ing_by_id.get(safe_base)
                     if base_rec:
                         if not observed_salt and rec["is_salt_form"]:
                             observed_salt = rec["canonical_name"]
-                        return base_rec["canonical_name"], base_id, observed_salt
+                        b_name = _BUILTIN_SYNONYMS.get(norm_text(base_rec["canonical_name"]), base_rec["canonical_name"])
+                        return b_name, safe_base, observed_salt
 
                 # If this ingredient row is an uncleaned legacy formulation/salt string, clean & strip salt!
                 rec_clean, rec_salt = self._clean_pharmaceutical_token(rec["canonical_name"])
@@ -836,12 +883,15 @@ class CanonicalIngredientResolver:
                     b_norm = norm_text(stripped_base)
                     b_canon = _BUILTIN_SYNONYMS.get(b_norm, stripped_base)
                     b_id = self._alias_to_ing.get(norm_text(b_canon)) or self._ing_by_key.get(norm_text(b_canon))
-                    if b_id and self._ing_by_id.get(b_id, {}).get("base_moiety_id"):
-                        b_id = int(self._ing_by_id[b_id]["base_moiety_id"])
+                    safe_b2 = self._safe_base_moiety_id(self._ing_by_id.get(b_id) if b_id else None)
+                    if safe_b2 is not None:
+                        b_id = safe_b2
                         b_canon = self._ing_by_id[b_id]["canonical_name"]
                     if not observed_salt:
                         observed_salt = stripped_salt or rec_salt
-                    return (_smart_title_case(b_canon) if b_id is None else self._ing_by_id[b_id]["canonical_name"]), b_id, observed_salt
+                    resolved_disp = _smart_title_case(b_canon) if b_id is None else self._ing_by_id[b_id]["canonical_name"]
+                    resolved_disp = _BUILTIN_SYNONYMS.get(norm_text(resolved_disp), resolved_disp)
+                    return resolved_disp, b_id, observed_salt
 
                 # If cleaning stripped formulation noise from a legacy ingredient row (e.g. "Zolpidem Sublingual W V" -> "Zolpidem")
                 if rec_clean and norm_text(rec_clean) != norm_text(rec["canonical_name"]):
@@ -850,7 +900,8 @@ class CanonicalIngredientResolver:
                     rc_id = self._alias_to_ing.get(norm_text(rc_canon)) or self._ing_by_key.get(norm_text(rc_canon))
                     return rc_canon, rc_id, observed_salt or rec_salt
 
-                return rec["canonical_name"], iid, observed_salt
+                canon_out = _BUILTIN_SYNONYMS.get(norm_text(rec["canonical_name"]), rec["canonical_name"])
+                return canon_out, iid, observed_salt
 
         # 3. Conservative salt / hydrate / ester suffix stripping on unknown token
         stripped_base, stripped_salt = self._strip_conservative_salt(token)
@@ -867,10 +918,12 @@ class CanonicalIngredientResolver:
             cid = self._alias_to_ing.get(sb_norm) or self._ing_by_key.get(sb_norm)
             if cid is not None:
                 rec = self._ing_by_id[cid]
-                if rec.get("base_moiety_id"):
-                    cid = int(rec["base_moiety_id"])
+                safe_b3 = self._safe_base_moiety_id(rec)
+                if safe_b3 is not None:
+                    cid = safe_b3
                     rec = self._ing_by_id[cid]
-                return rec["canonical_name"], cid, observed_salt
+                canon_out = _BUILTIN_SYNONYMS.get(norm_text(rec["canonical_name"]), rec["canonical_name"])
+                return canon_out, cid, observed_salt
             return _smart_title_case(stripped_base), None, observed_salt
 
         return _smart_title_case(token), None, observed_salt

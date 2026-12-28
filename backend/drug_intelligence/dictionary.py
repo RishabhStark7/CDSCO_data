@@ -101,7 +101,7 @@ VALIDATED_DICTIONARY_ENTRIES: list[dict[str, Any]] = [
         "canonical": "Paracetamol",
         "inn": "Paracetamol",
         "class": "Analgesic / Antipyretic",
-        "synonyms": ["Acetaminophen"],
+        "synonyms": ["Acetaminophen", "PCM"],
         "spellings": ["Paracetemol"],
         "brands": ["Calpol", "Dolo", "Crocin", "Tylenol"],
         "codes": [],
@@ -989,6 +989,116 @@ VALIDATED_DICTIONARY_ENTRIES: list[dict[str, Any]] = [
         "salts": [],
         "evidence": "WHO INN / Veterinary monograph",
     },
+    {
+        "canonical": "Phenylephrine",
+        "inn": "Phenylephrine",
+        "class": "Alpha-1 Adrenergic Nasal Decongestant",
+        "synonyms": [],
+        "spellings": ["Phenylepherine", "Phenylephine"],
+        "brands": [],
+        "codes": [],
+        "salts": ["Phenylephrine Hydrochloride", "Phenylephrine HCl"],
+        "evidence": "WHO INN / IP / USP monograph and CDSCO FDC spellings",
+    },
+    {
+        "canonical": "Chlorpheniramine",
+        "inn": "Chlorpheniramine",
+        "class": "First-Generation Antihistamine",
+        "synonyms": ["Chlorphenamine", "CPM"],
+        "spellings": [],
+        "brands": [],
+        "codes": [],
+        "salts": ["Chlorpheniramine Maleate"],
+        "evidence": "WHO INN / IP / USP monograph and CDSCO FDC abbreviation (CPM)",
+    },
+    {
+        "canonical": "Sodium Chloride",
+        "inn": "Sodium Chloride",
+        "class": "Electrolyte / Isotonic Solution",
+        "synonyms": ["NaCl", "Na Cl", "Sod Chloride"],
+        "spellings": [],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "IP / USP pharmacopoeial chemical formula equivalence (NaCl = Sodium Chloride)",
+    },
+    {
+        "canonical": "Potassium Chloride",
+        "inn": "Potassium Chloride",
+        "class": "Electrolyte Supplement",
+        "synonyms": ["KCl"],
+        "spellings": [],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "IP / USP pharmacopoeial chemical formula equivalence (KCl = Potassium Chloride)",
+    },
+    {
+        "canonical": "Sodium Bicarbonate",
+        "inn": "Sodium Bicarbonate",
+        "class": "Alkalinizing / Electrolyte Agent",
+        "synonyms": ["NaHCO3", "Sod Bicarbonate"],
+        "spellings": [],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "IP / USP pharmacopoeial chemical formula equivalence (NaHCO3 = Sodium Bicarbonate)",
+    },
+    {
+        "canonical": "Sodium Citrate",
+        "inn": "Sodium Citrate",
+        "class": "Expectorant / Alkalinizing Agent",
+        "synonyms": ["Sod Citrate"],
+        "spellings": [],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "IP / USP distinct inorganic citrate salt (must not collapse to bare Sodium)",
+    },
+    {
+        "canonical": "Zinc Sulfate",
+        "inn": "Zinc Sulfate",
+        "class": "Trace Mineral Supplement",
+        "synonyms": ["ZnSO4", "Zn SO4"],
+        "spellings": ["Zinc Sulphate"],
+        "brands": [],
+        "codes": [],
+        "salts": ["Zinc Sulfate Monohydrate", "Zinc Sulphate Monohydrate"],
+        "evidence": "WHO INN / IP / USP distinct zinc salt",
+    },
+    {
+        "canonical": "Magnesium Sulfate",
+        "inn": "Magnesium Sulfate",
+        "class": "Electrolyte / Anticonvulsant",
+        "synonyms": ["MgSO4"],
+        "spellings": ["Magnesium Sulphate"],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "WHO INN / IP / USP distinct magnesium salt",
+    },
+    {
+        "canonical": "Montelukast",
+        "inn": "Montelukast",
+        "class": "Leukotriene Receptor Antagonist",
+        "synonyms": [],
+        "spellings": ["Montelucast", "M ontelucast"],
+        "brands": ["Singulair"],
+        "codes": [],
+        "salts": ["Montelukast Sodium"],
+        "evidence": "WHO INN / IP / USP monograph and CDSCO FDC spellings",
+    },
+    {
+        "canonical": "Zinc Pyrithione",
+        "inn": "Pyrithione Zinc",
+        "class": "Topical Antifungal / Antiseborrheic",
+        "synonyms": ["ZPTO", "Pyrithione Zinc"],
+        "spellings": ["Zinc Pyrithone"],
+        "brands": [],
+        "codes": [],
+        "salts": [],
+        "evidence": "WHO INN / CDSCO FDC monograph",
+    },
 ]
 
 
@@ -1000,6 +1110,22 @@ def seed_v3_ingredient_dictionary(conn: sqlite3.Connection) -> dict[str, int]:
     """Idempotently seed versioned validated ingredient dictionary entries into SQLite."""
     base_added = 0
     aliases_added = 0
+
+    # Repair legacy poisoned base_moiety_id links where inorganic salts pointed to bare element names
+    conn.execute(
+        """
+        UPDATE ingredients
+        SET base_moiety_id = NULL, is_salt_form = 0
+        WHERE base_moiety_id IN (
+            SELECT id FROM ingredients
+            WHERE LOWER(canonical_name) IN (
+                'sodium', 'potassium', 'calcium', 'magnesium', 'zinc',
+                'ferrous', 'ferric', 'iron', 'aluminium', 'aluminum',
+                'bismuth', 'copper', 'lithium', 'barium'
+            )
+        )
+        """
+    )
 
     for item in VALIDATED_DICTIONARY_ENTRIES:
         canon = item["canonical"]
