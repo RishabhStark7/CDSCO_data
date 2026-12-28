@@ -19,6 +19,7 @@ DEFAULT_GITHUB_REPO = os.environ.get("CDSCO_GITHUB_REPO", "RishabhStark7/CDSCO_d
 DEFAULT_CDSCO_BASE_URL = "https://cdsco.gov.in"
 DEFAULT_CDSCO_COMMITTEES_URL = "https://cdsco.gov.in/opencms/opencms/en/Committees/"
 DEFAULT_CDSCO_APPROVED_DRUGS_URL = "https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/"
+DEFAULT_CDSCO_FDC_MARKETING_APPROVALS_URL = "https://cdsco.gov.in/opencms/opencms/en/Approval_new/FDC-New-Drugs-Marketing/"
 DEFAULT_CDSCO_BANNED_DRUGS_URL = "https://cdsco.gov.in/opencms/opencms/en/Drugs/FDC/"
 DEFAULT_CDSCO_GAZETTE_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Gazette-Notifications/"
 DEFAULT_CDSCO_ADR_URL = "https://cdsco.gov.in/opencms/opencms/en/Notifications/Adverse-Drug-Reaction-related-Notifications/"

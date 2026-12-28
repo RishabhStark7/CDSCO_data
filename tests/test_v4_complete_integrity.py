@@ -580,3 +580,104 @@ def test_v4_manufacturer_consolidation_and_synonyms_api(tmp_path: Path, monkeypa
         assert r_srch.json()["total"] == 5
 
 
+def test_v4_fdc_marketing_approvals_discovery_and_parsing(tmp_path: Path):
+    """Verify FDC-New-Drugs-Marketing HTML discovery, date formats (Jan-61, 25-11-24),
+    non-false-FDC parenthetical qualifiers, spacer-shifted Rational FDC tables, and collapsed borderless rows."""
+    from scraper.discovery import CDSCODiscoveryClient, DiscoveredCommittee
+    from scraper.extraction import _extract_approved_new_drugs_decisions, _parse_approved_salt_and_fdc
+    from scraper.normalization import parse_date_to_iso
+    from scraper.parser import ParsedPDF, ParsedPage
+
+    # 1. Historical & 2-digit approval date formats
+    assert parse_date_to_iso("Jan-61") == "1961-01-01"
+    assert parse_date_to_iso("25-11-24") == "2024-11-25"
+    assert parse_date_to_iso("16.07.15") == "2015-07-16"
+    assert parse_date_to_iso("January-1961") == "1961-01-01"
+
+    # 2. Discovery tagging for FDC-New-Drugs-Marketing URLs
+    html = """
+    <table>
+      <tr><th>S.no</th><th>Title</th><th>Release Date</th><th>Download Pdf</th><th>Pdf Size</th></tr>
+      <tr>
+        <td>1</td>
+        <td>FIXED DOSE COMBINATIONS APPROVED BY DCG (I) Nov 2024 to Mar 2025</td>
+        <td>2025-Apr-07</td>
+        <td><a href="/opencms/opencms/system/modules/CDSCO.WEB/elements/download_file_division.jsp?num_id=MTI2MzU=">PDF</a></td>
+        <td>191 KB</td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td>NEW DRUGS APPROVAL LIST FROM SND DIVISION FROM 01/01/2024 TO 31/12/2024</td>
+        <td>2025-Jan-13</td>
+        <td><a href="/opencms/opencms/system/modules/CDSCO.WEB/elements/download_file_division.jsp?num_id=MTIzNDU=">PDF</a></td>
+        <td>334 KB</td>
+      </tr>
+    </table>
+    """
+    client = CDSCODiscoveryClient()
+    comm = DiscoveredCommittee(
+        code="APPROVED_DRUGS",
+        name="CDSCO Approved New Drugs",
+        url="https://cdsco.gov.in/opencms/opencms/en/Approval_new/Approved-New-Drugs/",
+    )
+    docs, _, _ = client.parse_committee_html(
+        html,
+        comm,
+        "https://cdsco.gov.in/opencms/opencms/en/Approval_new/FDC-New-Drugs-Marketing/",
+    )
+    assert len(docs) == 2
+    assert docs[0].subdivision_name == "FDC Approval List"
+    assert docs[1].subdivision_name == "SND Division Approval"
+
+    # 3. Single Salt with "(additional strength & indication)" must NOT become a fake FDC
+    single_res = _parse_approved_salt_and_fdc("Eltrombopag olamine tablets 12.5mg (additional strength & indication)")
+    assert single_res["is_fdc"] is False
+
+    # 4. Multi-layout approval table extraction (bare 'FDC' header, spacer-shifted 2-col, collapsed borderless)
+    parsed = ParsedPDF(
+        file_path=tmp_path / "fdc_test.pdf",
+        file_sha256="abc123",
+        file_size_bytes=1024,
+        page_count=2,
+        is_scanned=False,
+        pages=[
+            ParsedPage(
+                page_number=1,
+                text="",
+                tables=[
+                    [
+                        ["FIXED DOSE COMBINATIONS APPROVED BY DCG(I)", "", "", ""],
+                        ["S. No", "FDC", "Indication", "Approval Date"],
+                        ["1", "Linagliptin 2.5mg + Dapagliflozin 5mg Tablet", "Type 2 Diabetes", "25-11-24"],
+                    ],
+                    [
+                        ["", "Sr.", "", "Name of FDC", "", ""],
+                        ["", "no.", "", "", "", ""],
+                        ["4", "4", "", "", "Acetylcysteine+Selenomethionine+Pyridoxine", ""],
+                    ],
+                ],
+            ),
+            ParsedPage(
+                page_number=2,
+                text="",
+                tables=[
+                    [
+                        ["LIST OF DRUGS APPROVED DURING 2001", "", ""],
+                        ["Sl.No. Name of Drug Pharmacological Classification Date of Approval\n52 Sildenafil Citrate Male Erectile Dysfunction 08.01.2001", "", ""],
+                    ]
+                ],
+            ),
+        ],
+    )
+    decs = _extract_approved_new_drugs_decisions(
+        parsed,
+        {"title": "FIXED DOSE COMBINATIONS APPROVED BY DCG(I)", "source_url": "https://cdsco.gov.in/test.pdf"},
+    )
+    names = [d["drug_name"] for d in decs]
+    assert "FDC" not in names
+    assert any("Linagliptin" in n and "Dapagliflozin" in n for n in names)
+    assert any(n.startswith("Acetylcysteine+") for n in names)
+    assert any("Sildenafil Citrate" in n for n in names)
+
+
+

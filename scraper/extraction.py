@@ -698,25 +698,39 @@ def _parse_approved_salt_and_fdc(drug_text: str, strength_col: str = "") -> dict
     )
     dosage_form = form_match.group(1) if form_match else None
 
+    # Strip parenthetical/regulatory qualifiers before salt splitting so "(additional strength & indication)"
+    # doesn't turn a Single Salt into a fake FDC.
+    salt_parse_text = re.sub(
+        r"\((?:[^)]*\b(?:additional|indication|strength|dosage|form|shelf|pack|permission|imported?|bulk)\b[^)]*)\)",
+        "",
+        cleaned_drug,
+        flags=re.I,
+    ).strip()
+
     # Determine candidate salt parts
     raw_parts: list[str] = []
-    explicit_fdc_hint = bool(re.search(r"\+|fixed\s+dose\s+combination|\bfdc\b|\bcombination\s+of\b", cleaned_drug, flags=re.I))
+    explicit_fdc_hint = bool(re.search(r"\+|fixed\s+dose\s+combination|\bfdc\b|\bcombination\s+of\b", salt_parse_text, flags=re.I))
 
-    if "+" in cleaned_drug:
-        raw_parts = [p.strip() for p in cleaned_drug.split("+") if p.strip()]
-    elif re.search(r"\s+(?:&|and|with)\s+", cleaned_drug, flags=re.I):
+    if "+" in salt_parse_text:
+        raw_parts = [p.strip() for p in salt_parse_text.split("+") if p.strip()]
+    elif re.search(r"\s+(?:&|and|with)\s+", salt_parse_text, flags=re.I):
         # Split on & / and / with, then check whether parts represent genuinely distinct salts
         # (NOT "Letermovir Bulk Drug & Letermovir Tablets 240mg and 480mg")
-        split_parts = [p.strip() for p in re.split(r"\s*(?:&|\band\b|\bwith\b)\s*", cleaned_drug, flags=re.I) if p.strip()]
+        split_parts = [p.strip() for p in re.split(r"\s*(?:&|\band\b|\bwith\b)\s*", salt_parse_text, flags=re.I) if p.strip()]
         raw_parts = split_parts
     else:
-        raw_parts = [cleaned_drug]
+        raw_parts = [salt_parse_text or cleaned_drug]
 
+    non_drug_tail_re = re.compile(
+        r"^(?:indication|indications|strength|strengths|dosage|form|forms|pack\s*size|shelf\s*life|additional|"
+        r"manufacturing|marketing|permission|bulk\s*drug|tablets?|capsules?|injection|suspension|solution|syrup)$",
+        flags=re.I,
+    )
     salts: list[str] = []
     seen_heads: set[str] = set()
     for part in raw_parts:
         tok = _clean_salt_token(part)
-        if not tok or len(tok) < 3:
+        if not tok or len(tok) < 3 or non_drug_tail_re.match(tok):
             continue
         # Deduplicate same base molecule repeated as "Drug Bulk Drug & Drug Tablets"
         lead_word = tok.split()[0].lower()
@@ -758,75 +772,350 @@ def _parse_approved_salt_and_fdc(drug_text: str, strength_col: str = "") -> dict
 
 
 def _is_approved_drugs_table_header(row: list[str]) -> bool:
-    cells = [collapse_whitespace(c).lower() for c in row]
-    joined = " ".join(cells)
-    if not joined or len(joined) > 180:
+    # A collapsed borderless cell containing numbered drug+date rows (even after whitespace collapse) is data, not a pure header
+    if any("\n" in (c or "") and re.search(r"^\d{1,4}\.?\s+.+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}", c or "", flags=re.M) for c in row):
         return False
-    has_name = any(k in joined for k in ("name of new drug", "name of drug", "name of the drug", "drug name", "product name"))
-    has_date_or_ind = any(k in joined for k in ("date of approval", "date of issue", "indication", "approval date", "strength"))
-    return has_name and has_date_or_ind
+    cells = [collapse_whitespace(c).lower() for c in row]
+    joined = " ".join(c for c in cells if c)
+    if not joined or len(joined) > 220:
+        return False
+    if re.search(r"\b\d{1,4}\s+[a-z]{3,}.+\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b", joined):
+        return False
+    # Never treat numbered data rows as headers
+    first_non_empty = next((c for c in cells if c), "")
+    if re.match(r"^\d{1,4}\.?$", first_non_empty) and len(joined) > 40:
+        return False
+    has_name = any(
+        k in joined
+        for k in (
+            "name of new drug",
+            "name of drug",
+            "name of the drug",
+            "name of fdc",
+            "name of the fdc",
+            "drug name",
+            "product name",
+            "fdc name",
+        )
+    ) or any(c in ("fdc", "drug", "new drug") for c in cells)
+    has_other = any(
+        k in joined
+        for k in (
+            "date of approval",
+            "date of issue",
+            "date of noc",
+            "approval date",
+            "indication",
+            "strength",
+            "dosage form",
+            "composition",
+            "pharmacological",
+            "final recom",
+            "sr. no",
+            "sr.no",
+            "s. no",
+            "s.no",
+            "sl. no",
+            "sl.no",
+            "sr.",
+        )
+    )
+    return has_name and has_other
 
 
 def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extract official CDSCO Approved New Drugs (Single Salts & FDCs) from yearly CDSCO PDF tables."""
+    """Extract official CDSCO Approved New Drugs, FDC, SND, Rational FDC, and Marketing Lists."""
     raw_rows: list[dict[str, Any]] = []
     active: dict[str, Any] | None = None
-    col_map: dict[str, int | None] = {"sno": 0, "drug": 1, "strength": None, "indication": 2, "date": 3}
+    col_map: dict[str, int | None] = {
+        "sno": 0,
+        "drug": 1,
+        "str": None,
+        "comp": None,
+        "form": None,
+        "ind": 2,
+        "rec": None,
+        "mfr": None,
+        "date": 3,
+        "two_col": None,
+    }
+    section_year: str | None = None
+    title_low = (meta.get("title") or "").lower()
+    is_fdc_list_doc = any(
+        k in title_low
+        for k in ("fixed dose combination", "fdc", "kokate", "rational", "annexure c", "category 'c'", "category 'd'")
+    )
+    is_snd_doc = "snd division" in title_low or "subsequent new drug" in title_low
+
+    def _find_best_header_and_start(tbl: list[list[str]]) -> tuple[list[str] | None, int]:
+        for ri in range(min(4, len(tbl))):
+            cand = [collapse_whitespace(c) for c in tbl[ri]]
+            # Try merging with row ri+1 first if ri+1 only finishes header fragments like "no." or "Approval"
+            if ri + 1 < len(tbl):
+                nxt = [collapse_whitespace(c) for c in tbl[ri + 1]]
+                nxt_non = [c.lower() for c in nxt if c]
+                if nxt_non and all(
+                    re.match(r"^(?:no\.?|approval|date|form|issue|noc|name|of|action|indication)$", t)
+                    for t in nxt_non
+                ):
+                    merged = [
+                        f"{cand[ci] if ci < len(cand) else ''} {nxt[ci] if ci < len(nxt) else ''}".strip()
+                        for ci in range(max(len(cand), len(nxt)))
+                    ]
+                    if _is_approved_drugs_table_header(merged):
+                        return merged, ri + 2
+            if _is_approved_drugs_table_header(cand):
+                return cand, ri + 1
+        return None, 0
 
     for page in parsed.pages:
+        page_had_rows = False
         for table in page.tables:
-            if not table or len(table[0]) < 3:
+            if not table:
                 continue
 
-            start_idx = 0
-            if _is_approved_drugs_table_header(table[0]):
-                start_idx = 1
-                hdrs = [collapse_whitespace(c).lower() for c in table[0]]
+            # Drop columns that are completely empty across the entire table (fixes phantom spacer columns)
+            ncols_raw = max(len(r) for r in table)
+            keep_cols = [
+                ci
+                for ci in range(ncols_raw)
+                if any(ci < len(r) and collapse_whitespace(r[ci]) for r in table)
+            ]
+            if not keep_cols:
+                continue
+            compact_table = [[r[ci] if ci < len(r) else "" for ci in keep_cols] for r in table]
+            hdr_cells, start_idx = _find_best_header_and_start(compact_table)
+            if len(keep_cols) < 2 and hdr_cells is None:
+                # Allow 1-column tables only if they hold collapsed numbered borderless lines ("52 Sildenafil ... 08.01.2001")
+                if not any(re.search(r"^\d{1,4}\.?\s+.+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}", ln.strip(), flags=re.M) for r in compact_table for ln in r):
+                    continue
+            if hdr_cells is not None:
+                hdrs = [collapse_whitespace(c).lower() for c in hdr_cells]
+                non_empty_hdrs = [h for h in hdrs if h]
                 ncols = len(hdrs)
-                col_sno = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("s.no", "s. no", "sr.", "sl.", "sno"))), 0)
-                col_drug = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("name of", "drug", "product"))), 1)
-                col_str = next((i for i, h in enumerate(hdrs) if "strength" in h or "dosage" in h), None)
-                col_ind = next((i for i, h in enumerate(hdrs) if "indication" in h or "category" in h or "use" in h), None)
-                col_date = next((i for i, h in enumerate(hdrs) if "date" in h or "issue" in h or "approv" in h), ncols - 1)
-                if col_ind is None and ncols >= 4:
+                col_sno = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("s.no", "s. no", "sr.", "sr ", "sl.", "sno")) or h in ("sr", "s")), 0)
+                col_drug = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("name of", "drug", "product", "fdc"))), min(1, ncols - 1))
+                col_comp = next((i for i, h in enumerate(hdrs) if "composition" in h), None)
+                col_str = next((i for i, h in enumerate(hdrs) if "strength" in h), None)
+                col_form = next((i for i, h in enumerate(hdrs) if "dosage form" in h or h == "form"), None)
+                col_rec = next((i for i, h in enumerate(hdrs) if "final recom" in h or "recommendation" in h), None)
+                col_mfr = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("firm", "manufacturer", "company", "applicant"))), None)
+                col_date = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("date", "noc", "issue", "approv"))), None)
+                col_ind = next((i for i, h in enumerate(hdrs) if any(k in h for k in ("indication", "pharmacological", "category", "use"))), None)
+
+                # If date header existed with merged span next to an empty col, still allow fallback scan below
+                used_cols = {c for c in (col_sno, col_drug, col_comp, col_str, col_form, col_rec, col_mfr, col_date, col_ind) if c is not None}
+                if col_ind is None and ncols >= 4 and len(non_empty_hdrs) >= 4:
                     for ci in range(ncols):
-                        if ci not in (col_sno, col_drug, col_str, col_date):
+                        if ci not in used_cols and hdrs[ci]:
                             col_ind = ci
                             break
-                col_map = {"sno": col_sno, "drug": col_drug, "strength": col_str, "indication": col_ind, "date": col_date}
 
-            for row in table[start_idx:]:
+                is_two_col_list = (
+                    len(non_empty_hdrs) <= 2
+                    and col_comp is None
+                    and col_str is None
+                    and col_form is None
+                    and col_rec is None
+                    and col_mfr is None
+                    and col_date is None
+                    and col_ind is None
+                )
+                col_map = {
+                    "sno": col_sno,
+                    "drug": col_drug,
+                    "str": col_str,
+                    "comp": col_comp,
+                    "form": col_form,
+                    "ind": col_ind,
+                    "rec": col_rec,
+                    "mfr": col_mfr,
+                    "date": col_date,
+                    "two_col": 1 if is_two_col_list else None,
+                }
+            elif "permitted by dcg" in title_low and len(compact_table[0]) >= 5:
+                # Special layout: [S.No, Drug Name, Dosage Form, Strength, Manufacturer] with YEAR YYYY dividers
+                col_map = {
+                    "sno": 0,
+                    "drug": 1,
+                    "form": 2,
+                    "str": 3,
+                    "mfr": 4,
+                    "comp": None,
+                    "ind": None,
+                    "rec": None,
+                    "date": None,
+                    "two_col": None,
+                }
+
+            for row in compact_table[start_idx:]:
                 if _is_approved_drugs_table_header(row):
                     continue
+
+                non_empty_row = [collapse_whitespace(c) for c in row if collapse_whitespace(c)]
+                if not non_empty_row:
+                    continue
+
+                # Handle collapsed multi-line single-cell rows produced by borderless PDF tables
+                # (e.g. 2001/2003/2004: "Sl.No. Name of Drug ...\n52 Sildenafil Citrate Male Erectile Dysfunction 08.01.2001")
+                if len(non_empty_row) == 1 and "\n" in row[row.index(next(c for c in row if collapse_whitespace(c)))]:
+                    cell_lines = [collapse_whitespace(ln) for ln in row[row.index(next(c for c in row if collapse_whitespace(c)))].splitlines() if collapse_whitespace(ln)]
+                    matched_inline = False
+                    for ln in cell_lines:
+                        if _is_approved_drugs_table_header([ln]) or re.match(r"^(?:sl\.?no\.?|s\.?no\.?|classification\b|approval\b)", ln, flags=re.I):
+                            continue
+                        m_inl = re.match(
+                            r"^(\d{1,4})\.?\s+(.+?)\s+(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|[A-Za-z]{3,9}[\s\-]+(?:19|20)?\d{2,4})\s*$",
+                            ln,
+                        )
+                        if m_inl and parse_date_to_iso(m_inl.group(3)):
+                            matched_inline = True
+                            body_txt = m_inl.group(2).strip()
+                            # Heuristic split of drug name vs trailing pharmacological indication if two-title-case phrases exist
+                            active = {
+                                "sno": m_inl.group(1),
+                                "drug_txt": body_txt,
+                                "str_txt": "",
+                                "comp_txt": "",
+                                "form_txt": "",
+                                "ind_txt": "",
+                                "rec_txt": "",
+                                "mfrs": [],
+                                "date_txt": m_inl.group(3),
+                                "page": page.page_number,
+                            }
+                            raw_rows.append(active)
+                            page_had_rows = True
+                    if matched_inline:
+                        continue
+
+                # Also handle single-line collapsed cell with sno + drug + date (e.g. "189 Gefitinib Anti-cancer 17-02-2004")
+                if len(non_empty_row) == 1:
+                    m_inl1 = re.match(
+                        r"^(\d{1,4})\.?\s+(.+?)\s+(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\s*$",
+                        non_empty_row[0],
+                    )
+                    if m_inl1 and parse_date_to_iso(m_inl1.group(3)):
+                        active = {
+                            "sno": m_inl1.group(1),
+                            "drug_txt": m_inl1.group(2).strip(),
+                            "str_txt": "",
+                            "comp_txt": "",
+                            "form_txt": "",
+                            "ind_txt": "",
+                            "rec_txt": "",
+                            "mfrs": [],
+                            "date_txt": m_inl1.group(3),
+                            "page": page.page_number,
+                        }
+                        raw_rows.append(active)
+                        page_had_rows = True
+                        continue
+
+                # Detect YEAR YYYY divider row or Annexure banner row
+                joined_row = " ".join(non_empty_row)
+                ym_sec = re.match(r"^year\s+(19\d{2}|20\d{2})\b", joined_row, flags=re.I)
+                if ym_sec:
+                    section_year = ym_sec.group(1)
+                    continue
+                if re.match(
+                    r"^(?:annexure[\s\-]*[a-z]?|list\s+of\s+(?:new\s+)?drugs?\s+approved|list\s+of\s+fdcs|fixed\s+dose\s+combinations\s+approved|new\s+drugs\s+approved\s+list)",
+                    joined_row,
+                    flags=re.I,
+                ) and not re.match(r"^\d", joined_row):
+                    continue
+
                 def _g(idx: int | None) -> str:
                     if idx is None or idx >= len(row):
                         return ""
                     return collapse_whitespace(row[idx])
 
-                sno = _g(col_map["sno"])
-                drug_txt = _g(col_map["drug"])
-                str_txt = _g(col_map["strength"])
-                ind_txt = _g(col_map["indication"])
-                date_txt = _g(col_map["date"])
+                # Handle spacer-shifted 2-column Rational FDC tables (['1', '', 'Aceclofenac+Serratiopeptidase'] or ['4', '4', 'Drug...'])
+                if col_map.get("two_col"):
+                    if len(non_empty_row) >= 2 and re.match(r"^\d{1,4}\.?$", non_empty_row[0]):
+                        sno = non_empty_row[0]
+                        tail_parts = [c for c in non_empty_row[1:] if c != sno and not re.match(r"^\d{1,4}\.?$", c)]
+                        drug_txt = " ".join(tail_parts) if tail_parts else non_empty_row[-1]
+                    elif len(non_empty_row) == 1:
+                        sno, drug_txt = "", non_empty_row[0]
+                    else:
+                        sno, drug_txt = _g(col_map["sno"]), _g(col_map["drug"])
+                    str_txt = comp_txt = form_txt = ind_txt = rec_txt = mfr_txt = date_txt = ""
+                else:
+                    sno = _g(col_map["sno"])
+                    drug_txt = _g(col_map["drug"])
+                    str_txt = _g(col_map["str"])
+                    comp_txt = _g(col_map["comp"])
+                    form_txt = _g(col_map["form"])
+                    ind_txt = _g(col_map["ind"])
+                    rec_txt = _g(col_map["rec"])
+                    mfr_txt = _g(col_map["mfr"])
+                    date_txt = _g(col_map["date"])
+                    # Recover date from adjacent cell if merged header shifted column index by 1
+                    if not date_txt and col_map["date"] is not None:
+                        for adj in (col_map["date"] - 1, col_map["date"] + 1):
+                            if 0 <= adj < len(row):
+                                cand_d = collapse_whitespace(row[adj])
+                                if cand_d and adj not in (col_map["sno"], col_map["drug"], col_map["comp"], col_map["str"]) and parse_date_to_iso(cand_d):
+                                    date_txt = cand_d
+                                    if col_map["ind"] == adj:
+                                        ind_txt = ""
+                                    break
+                    # Fallback for spacer-shifted multi-column tables (e.g. 1999, 2001, 2003, 2004, 2016)
+                    # where col_drug landed on a spacer '' or serial number while non_empty_row holds [sno, drug, ..., date]
+                    if (
+                        len(non_empty_row) >= 3
+                        and re.match(r"^\d{1,4}\.?$", non_empty_row[0])
+                        and (not drug_txt or re.match(r"^\d{1,4}\.?$", drug_txt))
+                    ):
+                        sno = non_empty_row[0]
+                        tail = list(non_empty_row[1:])
+                        if parse_date_to_iso(tail[-1]):
+                            date_txt = tail.pop()
+                        drug_txt = tail[0] if tail else ""
+                        if len(tail) >= 3 and col_map.get("comp") is not None:
+                            comp_txt = tail[1]
+                            ind_txt = " ".join(tail[2:])
+                        elif len(tail) >= 2:
+                            ind_txt = " ".join(tail[1:])
+                    elif (
+                        not drug_txt
+                        and not sno
+                        and len(non_empty_row) >= 1
+                        and active is not None
+                        and not any((str_txt, comp_txt, form_txt, ind_txt, rec_txt, mfr_txt, date_txt))
+                    ):
+                        # Continuation line shifted onto another column
+                        drug_txt = non_empty_row[0]
 
-                if not any((sno, drug_txt, str_txt, ind_txt, date_txt)):
-                    continue
+                # Guard against numeric/single-char/header artifacts becoming drug_txt
+                if drug_txt and (
+                    re.match(r"^\d{1,4}\.?$", drug_txt)
+                    or len(re.sub(r"[^A-Za-z]", "", drug_txt)) < 3
+                    or drug_txt.strip().lower() in ("fdc", "drug", "new drug", "drug name", "name of drug", "name of fdc", "sr. no", "s.no")
+                ):
+                    drug_txt = ""
 
-                # Skip page header/title rows embedded inside table
-                if not sno and re.match(r"^list\s+of\s+(?:new\s+)?drugs?\s+approved", drug_txt, flags=re.I):
-                    continue
-
-                is_new_row = bool(re.match(r"^\d{1,4}\.?$", sno)) or (bool(drug_txt) and bool(date_txt))
+                is_new_row = bool(re.match(r"^\d{1,4}\.?$", sno)) or (bool(drug_txt) and bool(date_txt or mfr_txt))
                 if not is_new_row and active is not None:
                     # Continuation row across line/page break
-                    if drug_txt:
+                    if drug_txt and not re.match(r"^page\s+\d+", drug_txt, flags=re.I):
                         active["drug_txt"] = f"{active['drug_txt']} {drug_txt}".strip()
                     if str_txt:
                         active["str_txt"] = f"{active['str_txt']} {str_txt}".strip()
+                    if comp_txt:
+                        active["comp_txt"] = f"{active['comp_txt']} {comp_txt}".strip()
+                    if form_txt:
+                        active["form_txt"] = f"{active['form_txt']} {form_txt}".strip()
                     if ind_txt:
                         active["ind_txt"] = f"{active['ind_txt']} {ind_txt}".strip()
+                    if rec_txt:
+                        active["rec_txt"] = f"{active['rec_txt']} {rec_txt}".strip()
+                    if mfr_txt and mfr_txt not in active["mfrs"]:
+                        active["mfrs"].append(mfr_txt)
                     if date_txt and not active["date_txt"]:
                         active["date_txt"] = date_txt
+                    page_had_rows = True
                     continue
 
                 if not drug_txt:
@@ -836,65 +1125,172 @@ def _extract_approved_new_drugs_decisions(parsed: ParsedPDF, meta: dict[str, Any
                     "sno": sno.rstrip(".") or str(len(raw_rows) + 1),
                     "drug_txt": drug_txt,
                     "str_txt": str_txt,
+                    "comp_txt": comp_txt,
+                    "form_txt": form_txt,
                     "ind_txt": ind_txt,
-                    "date_txt": date_txt,
+                    "rec_txt": rec_txt,
+                    "mfrs": [mfr_txt] if mfr_txt else [],
+                    "date_txt": date_txt or (f"01-01-{section_year}" if section_year else ""),
                     "page": page.page_number,
                 }
                 raw_rows.append(active)
+                page_had_rows = True
+
+        # Fallback for scanned / borderless pages in official approval PDFs (when pdfplumber extracted 0 table rows)
+        if not page_had_rows and len(page.text or "") > 40 and page.used_ocr:
+            addressee_re = re.compile(
+                r"\b(?:association|associations|forum|ministry\s+of\s+health|secretary|nirman\s+bhawan|"
+                r"directorate|federation|council|producers\s+of\s+india|idma|oppi|ipa|cipi|fope|"
+                r"state\s+drug|pps\s+to|ps\s+to|copy\s+to|department\s+of\s+pharmaceuticals)\b",
+                flags=re.I,
+            )
+            for ln in (page.text or "").splitlines():
+                line = collapse_whitespace(ln)
+                m_ln = re.match(r"^(\d{1,4})[.)]\s+(.+)$", line)
+                if not m_ln:
+                    continue
+                body = m_ln.group(2).strip()
+                if addressee_re.search(body):
+                    continue
+                if len(re.sub(r"[^A-Za-z]", "", body)) < 4:
+                    continue
+                # Skip cover-letter procedural bullets (long prose sentences without pharmaceutical markers)
+                if len(body) > 220 and "+" not in body and not re.search(r"\b(?:mg|mcg|ml|tablet|capsule|syrup|injection|drops|ointment|gel)\b", body, flags=re.I):
+                    continue
+                if re.match(r"^(?:the|it|in|as|for|all|this|no|subsequent|applicant|manufactur|further|where)\b", body, flags=re.I) and "+" not in body:
+                    continue
+                # Try to extract trailing date if present on the OCR line
+                row_date = ""
+                m_tail_d = re.search(r"\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|[A-Za-z]{3,9}[\s\-]+(?:19|20)?\d{2,4})\s*$", body)
+                if m_tail_d and parse_date_to_iso(m_tail_d.group(1)):
+                    row_date = m_tail_d.group(1)
+                    body = body[: m_tail_d.start()].strip()
+                if len(body) < 4:
+                    continue
+                raw_rows.append(
+                    {
+                        "sno": m_ln.group(1),
+                        "drug_txt": body,
+                        "str_txt": "",
+                        "comp_txt": "",
+                        "form_txt": "",
+                        "ind_txt": "",
+                        "rec_txt": "",
+                        "mfrs": [],
+                        "date_txt": row_date,
+                        "page": page.page_number,
+                    }
+                )
 
     decisions: list[dict[str, Any]] = []
-    # Infer fallback year from document title if a row date is missing
-    year_m = re.search(r"\b(19\d{2}|20\d{2})\b", meta.get("title") or "")
-    fallback_date = meta.get("meeting_date") or (f"{year_m.group(1)}-01-01" if year_m else None)
+    # Only use a title-derived fallback year when title refers to a single year (avoid stamping "1961-01-01" onto a 1961-2019 doc)
+    years_in_title = re.findall(r"\b(19\d{2}|20\d{2})\b", meta.get("title") or "")
+    single_year = years_in_title[0] if len(set(years_in_title)) == 1 else None
+    fallback_date = meta.get("meeting_date") or (f"{single_year}-01-01" if single_year else meta.get("publication_date"))
 
     for idx, item in enumerate(raw_rows, start=1):
-        parsed_drug = _parse_approved_salt_and_fdc(item["drug_txt"], item["str_txt"])
+        combined_strength = f"{item['str_txt']} {item['comp_txt']}".strip()
+        parsed_drug = _parse_approved_salt_and_fdc(item["drug_txt"], combined_strength)
+        # Preserve FDC flag if document is explicitly an FDC/Rational FDC list and composition contains multiple active markers
+        is_fdc = bool(parsed_drug["is_fdc"])
+        if is_fdc_list_doc and "+" in item["drug_txt"] and not is_fdc:
+            is_fdc = True
+
         approval_date = parse_date_to_iso(item["date_txt"]) or fallback_date
-        indication = item["ind_txt"] or "Approved by CDSCO New Drugs Division."
-        drug_kind = "FDC" if parsed_drug["is_fdc"] else "Single Salt"
-        exact_rec = f"Official CDSCO New Drug Approval ({drug_kind}). Indication: {indication}"
+        dosage_form = parsed_drug["dosage_form"] or (item["form_txt"][:80] if item["form_txt"] else None)
+        rec_note = item["rec_txt"]
+        indication = item["ind_txt"] or rec_note or "Approved by CDSCO New Drugs Division."
+        drug_kind = "FDC" if is_fdc else "Single Salt"
+
+        # Determine exact regulatory classification for Kokate / Category D recommendations
+        dec_class = "Approval Recommended"
+        ver_status = (
+            "Officially Approved by CDSCO (SND Division)"
+            if is_snd_doc
+            else ("Officially Approved by CDSCO (FDC / Rational List)" if is_fdc_list_doc else "Officially Approved by CDSCO (New Drugs Division)")
+        )
+        final_act = f"Officially Approved by CDSCO ({drug_kind})"
+        if rec_note and re.search(r"\bnot\s+recommended\b|\birrational\b|\bbanned\b|\bprohibited\b", rec_note, flags=re.I):
+            dec_class = "Not Recommended"
+            ver_status = "Committee / Kokate Assessment Recorded"
+            final_act = rec_note[:200]
+
+        exact_rec = f"Official CDSCO Approval Record ({drug_kind})."
+        if item["ind_txt"]:
+            exact_rec += f" Indication: {item['ind_txt']}."
+        elif rec_note:
+            exact_rec += f" Recommendation: {rec_note}."
+        elif item["comp_txt"]:
+            exact_rec += f" Composition: {item['comp_txt']}."
+        elif item["str_txt"]:
+            exact_rec += f" Strength: {item['str_txt']}."
         if item["date_txt"]:
-            exact_rec += f" Date of Approval: {item['date_txt']}."
+            exact_rec += f" Date of Approval/NOC: {item['date_txt']}."
+
+        mfr_raw = "; ".join(item["mfrs"]) if item["mfrs"] else None
+        mfr_canon = None
+        mfr_loc = None
+        if item["mfrs"]:
+            _, mfr_canon, mfr_loc = normalize_manufacturer(item["mfrs"][0])
+
+        subdiv_label = (
+            meta.get("subdivision_name")
+            or ("SND Division Approval" if is_snd_doc else ("FDC Approval List" if is_fdc_list_doc else drug_kind))
+        )
 
         dec: dict[str, Any] = {
             "committee_code": "APPROVED_DRUGS",
             "committee_name": "CDSCO Approved New Drugs",
-            "subdivision_name": drug_kind,
+            "subdivision_name": subdiv_label,
             "meeting_date": approval_date,
             "publication_date": meta.get("publication_date"),
             "meeting_number": None,
             "meeting_title": meta.get("title"),
             "agenda_number": item["sno"] or str(idx),
-            "cdsco_division": "New Drugs Division",
+            "cdsco_division": "SND Division" if is_snd_doc else ("FDC Division" if is_fdc_list_doc else "New Drugs Division"),
             "application_number": None,
             "drug_name": parsed_drug["drug_name"],
             "ingredients": parsed_drug["ingredients"],
             "active_ingredients_text": parsed_drug["active_ingredients_text"],
-            "fdc_composition": parsed_drug["fdc_composition"],
-            "is_fdc": parsed_drug["is_fdc"],
+            "fdc_composition": parsed_drug["fdc_composition"] or (parsed_drug["active_ingredients_text"] if is_fdc else None),
+            "is_fdc": is_fdc,
             "brand_name": None,
-            "manufacturer_name": None,
-            "manufacturer_canonical": None,
-            "manufacturer_location": None,
-            "strength": parsed_drug["strength"],
-            "dosage_form": parsed_drug["dosage_form"],
+            "manufacturer_name": mfr_raw,
+            "manufacturer_canonical": mfr_canon,
+            "manufacturer_location": mfr_loc,
+            "strength": parsed_drug["strength"] or (item["comp_txt"][:120] if item["comp_txt"] else None),
+            "dosage_form": dosage_form,
             "route": None,
             "proposal_type": drug_kind,
             "proposal_description": item["drug_txt"],
             "recommendation_summary": indication[:320],
             "exact_recommendation": exact_rec,
-            "decision_classification": "Approval Recommended",
-            "conditions": None,
-            "final_regulatory_action": f"Officially Approved by CDSCO ({drug_kind})",
-            "verified_regulatory_status": "Officially Approved by CDSCO (New Drugs Division)",
+            "decision_classification": dec_class,
+            "conditions": rec_note if rec_note else None,
+            "final_regulatory_action": final_act,
+            "verified_regulatory_status": ver_status,
             "verification_status": "Verified",
             "supporting_evidence": meta.get("title"),
             "historical_references": [],
             "original_pdf_url": meta.get("source_url"),
             "source_page_number": item["page"],
-            "source_raw_text": f"{item['sno']} | {item['drug_txt']} | {item['ind_txt']} | {item['date_txt']}",
+            "source_raw_text": " | ".join(
+                p
+                for p in (
+                    item["sno"],
+                    item["drug_txt"],
+                    item["comp_txt"],
+                    item["str_txt"],
+                    item["form_txt"],
+                    item["ind_txt"],
+                    rec_note,
+                    mfr_raw or "",
+                    item["date_txt"],
+                )
+                if p
+            ),
             "extraction_confidence": "High",
-            "confidence_score": 0.95,
+            "confidence_score": 0.94,
             "confidence_flags": [],
         }
         decisions.append(dec)
@@ -1353,7 +1749,9 @@ def extract_decisions_from_pdf(
     decisions: list[dict[str, Any]] = []
     title_and_file = f"{meta.get('title') or ''} {parsed.file_path.name}"
     if meta["committee_code"] == "APPROVED_DRUGS" or re.search(
-        r"list\s+of\s+(?:new\s+)?drugs?\s+approved|additional\s+approval\s+status\s+of\s+drugs",
+        r"list\s+of\s+(?:new\s+)?drugs?\s+approved|additional\s+approval\s+status\s+of\s+drugs|"
+        r"fixed\s+dose\s+combinations\s+approved|new\s+drugs\s+approval\s+list|"
+        r"subsequent\s+new\s+drug\s+approval|list\s+of\s+fdcs|details\s+of\s+\d+\s+fdcs",
         title_and_file,
         flags=re.I,
     ):

@@ -19,6 +19,7 @@ from backend.config import (
     DEFAULT_CDSCO_BASE_URL,
     DEFAULT_CDSCO_CIRCULARS_URL,
     DEFAULT_CDSCO_COMMITTEES_URL,
+    DEFAULT_CDSCO_FDC_MARKETING_APPROVALS_URL,
     DEFAULT_CDSCO_GAZETTE_URL,
     DEFAULT_CDSCO_PUBLIC_NOTICES_URL,
 )
@@ -46,6 +47,10 @@ KNOWN_COMMITTEE_PATHS: dict[str, tuple[str, str]] = {
     "ASR": ("ASR Committee", "/opencms/opencms/en/Committees/ASR-Committee/"),
     "MISC": ("Miscellaneous Committees", "/opencms/opencms/en/Committees/Miscellaneous/"),
     "APPROVED_DRUGS": ("CDSCO Approved New Drugs", "/opencms/opencms/en/Approval_new/Approved-New-Drugs/"),
+}
+
+ADDITIONAL_COMMITTEE_URLS: dict[str, list[str]] = {
+    "APPROVED_DRUGS": [DEFAULT_CDSCO_FDC_MARKETING_APPROVALS_URL],
 }
 
 
@@ -262,6 +267,20 @@ class CDSCODiscoveryClient:
                         subdiv = collapse_whitespace(m_sub.group(1))
                         if subdiv not in subdivisions:
                             subdivisions.append(subdiv)
+                if not subdiv and committee.code == "APPROVED_DRUGS":
+                    tlow = title.lower()
+                    if "kokate" in tlow or "rational" in tlow or "category 'c'" in tlow or "category 'd'" in tlow or "18 month" in tlow:
+                        subdiv = "Rational FDC Approval (Kokate / Policy)"
+                    elif "snd division" in tlow or "subsequent new drug" in tlow:
+                        subdiv = "SND Division Approval"
+                    elif "fixed dose combination" in tlow or "fdc" in tlow:
+                        subdiv = "FDC Approval List"
+                    elif "marketing" in tlow or "fdc-new-drugs-marketing" in page_url.lower():
+                        subdiv = "New Drugs Marketing Approval"
+                    else:
+                        subdiv = "Approved New Drugs List"
+                    if subdiv not in subdivisions:
+                        subdivisions.append(subdiv)
 
                 size_txt = collapse_whitespace(cells[col_size].get_text(" ")) if (col_size is not None and col_size < len(cells)) else None
                 m_num = _extract_meeting_number_from_title(title)
@@ -327,6 +346,9 @@ class CDSCODiscoveryClient:
                 comm_subs: list[str] = []
                 comm_year_counts: dict[str, int] = {}
 
+                for extra_url in ADDITIONAL_COMMITTEE_URLS.get(comm.code, []):
+                    if extra_url not in queue:
+                        queue.append(extra_url)
                 while queue and len(visited_pages) < max_pages_per_committee:
                     url = queue.pop(0)
                     if url in visited_pages:

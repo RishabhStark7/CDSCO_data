@@ -102,6 +102,17 @@ def parse_date_to_iso(text: str | None) -> str | None:
             except ValueError:
                 pass
 
+    # DD.MM.YY or DD/MM/YY or DD-MM-YY (e.g. "25-11-24", "16.07.15")
+    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2})\b", s)
+    if m:
+        day, mon, yr2 = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        yr = (1900 + yr2) if yr2 >= 50 else (2000 + yr2)
+        if 1 <= mon <= 12 and 1 <= day <= 31 and 1950 <= yr <= 2099:
+            try:
+                return datetime(yr, mon, day).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+
     # YYYY-MM-DD
     m = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", s)
     if m:
@@ -141,11 +152,28 @@ def parse_date_to_iso(text: str | None) -> str | None:
         mon = MONTH_MAP.get(m.group(1).lower())
         day = int(m.group(2))
         yr = int(m.group(3))
-        if mon and 1 <= day <= 31 and 1990 <= yr <= 2099:
+        if mon and 1 <= day <= 31 and 1950 <= yr <= 2099:
             try:
                 return datetime(yr, mon, day).strftime("%Y-%m-%d")
             except ValueError:
                 pass
+
+    # Month-YYYY or Month YYYY (e.g. "January-1961", "February 1971")
+    m = re.search(r"\b([A-Za-z]{3,9})[\s,\-]+(19\d{2}|20\d{2})\b", s, flags=re.I)
+    if m:
+        mon = MONTH_MAP.get(m.group(1).lower())
+        yr = int(m.group(2))
+        if mon and 1950 <= yr <= 2099:
+            return f"{yr:04d}-{mon:02d}-01"
+
+    # Mon-YY (e.g. "Jan-61", "Aug-61", "Nov-24")
+    m = re.search(r"\b([A-Za-z]{3,9})[\s\-]+(\d{2})\b", s, flags=re.I)
+    if m:
+        mon = MONTH_MAP.get(m.group(1).lower())
+        yr2 = int(m.group(2))
+        if mon:
+            yr = (1900 + yr2) if yr2 >= 50 else (2000 + yr2)
+            return f"{yr:04d}-{mon:02d}-01"
 
     return None
 
